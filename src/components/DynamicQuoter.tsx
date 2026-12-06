@@ -8,18 +8,21 @@ import {
   ENTRY_CONDITIONS_LADDER,
   EntryConditionId,
   PricingSettings,
+  ProjectSpecsSnapshot,
 } from '@/lib/editorial-data';
 import { analyzeEditorialFile, FileAnalysisResult } from '@/lib/file-analyzer';
 import { calculateQuoteBreakdown, generateContractPdfBytes } from '@/lib/pdf-contract';
 import {
+  createProjectPendingHumanReview,
   fetchPricingSettings,
   registerClientAndCreateProjectAfterPayment,
+  uploadEvidenceFile,
 } from '@/lib/supabase';
 import { withBasePath } from '@/lib/audiobooks-config';
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
-  CreditCard,
   Download,
   Eraser,
   FileCheck,
@@ -28,9 +31,10 @@ import {
   Mail,
   MessageCircle,
   PenTool,
+  ShieldCheck,
   Sparkles,
-  Table,
-  Image as ImageIcon,
+  Upload,
+  UserCheck,
 } from 'lucide-react';
 
 export default function DynamicQuoter() {
@@ -46,10 +50,8 @@ export default function DynamicQuoter() {
   const [bookTitle, setBookTitle] = useState<string>('');
   const [bookSize, setBookSize] = useState<string>('15 x 21 cm (Estándar Editorial)');
 
-  // 1. Escalera de prerrequisitos
+  // ETAPA 1: Detección automática (detected_specs)
   const [entryCondition, setEntryCondition] = useState<EntryConditionId>('word_ready');
-
-  // 2. Analizador automático de archivos (.docx / .pdf)
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [analysisResult, setAnalysisResult] = useState<FileAnalysisResult | null>(null);
   const [detectedPages, setDetectedPages] = useState<number>(120);
@@ -60,10 +62,23 @@ export default function DynamicQuoter() {
   const [detectedTables, setDetectedTables] = useState<number>(0);
   const [tableSpecifications, setTableSpecifications] = useState<string>('');
 
-  // 3. Selector obligatorio de CANAL ÚNICO de correcciones
+  // ETAPA 1 -> Confirmación obligatoria de coincidencia (specs_match) + formulario manual ante discrepancia (client_specs)
+  const [specsAgreement, setSpecsAgreement] = useState<'pending' | 'agree' | 'disagree'>('pending');
+  const [manualCondition, setManualCondition] = useState<EntryConditionId>('word_ready');
+  const [manualPages, setManualPages] = useState<number>(120);
+  const [manualTables, setManualTables] = useState<number>(0);
+  const [manualTableSpecs, setManualTableSpecs] = useState<string>('');
+  const [manualImages, setManualImages] = useState<number>(0);
+  const [manualWantsEditImages, setManualWantsEditImages] = useState<boolean>(false);
+  const [manualWantsAddImages, setManualWantsAddImages] = useState<boolean>(false);
+  const [manualImagesToAdd, setManualImagesToAdd] = useState<number>(0);
+  const [manualBookSize, setManualBookSize] = useState<string>('15 x 21 cm (Estándar Editorial)');
+  const [manualClientNotes, setManualClientNotes] = useState<string>('');
+
+  // Canal único obligatorio
   const [correctionChannel, setCorrectionChannel] = useState<CorrectionChannel | null>(null);
 
-  // 4. Firma electrónica en pantalla (canvas)
+  // ETAPA 3: Firma electrónica en pantalla (canvas) + PDF
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isDrawing, setIsDrawing] = useState<boolean>(false);
   const [hasSignatureStrokes, setHasSignatureStrokes] = useState<boolean>(false);
@@ -71,13 +86,22 @@ export default function DynamicQuoter() {
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string>('');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
 
-  // 5. Pago del 50% y creación de usuario
-  const [isProcessingPayment, setIsProcessingPayment] = useState<boolean>(false);
+  // ETAPA 3: Confirmación estricta del depósito del 50 % + Foto de transferencia
+  const [reportedDepositAmount, setReportedDepositAmount] = useState<string>('');
+  const [strict50Confirmed, setStrict50Confirmed] = useState<boolean>(false);
+  const [transferProofFile, setTransferProofFile] = useState<File | null>(null);
+  const [transferProofPreview, setTransferProofPreview] = useState<string>('');
+
+  // Estados de envío y modal resultado
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>('');
-  const [createdCredentialsModal, setCreatedCredentialsModal] = useState<{
+  const [resultModal, setResultModal] = useState<{
+    mode: 'human_review' | 'payment_validation';
     email: string;
     password: string;
     code: string;
+    deposit50?: number;
+    whatsappUrl?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -95,13 +119,28 @@ export default function DynamicQuoter() {
     ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-  }, []);
+  }, [specsAgreement]);
+
+  const syncManualFromDetected = (vals: {
+    condition: EntryConditionId;
+    pages: number;
+    images: number;
+    tables: number;
+    size: string;
+  }) => {
+    setManualCondition(vals.condition);
+    setManualPages(vals.pages);
+    setManualImages(vals.images);
+    setManualTables(vals.tables);
+    setManualBookSize(vals.size);
+  };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setIsAnalyzing(true);
     setFormError('');
+    setSpecsAgreement('pending');
     try {
       const result = await analyzeEditorialFile(file);
       setAnalysisResult(result);
@@ -109,9 +148,9 @@ export default function DynamicQuoter() {
       setDetectedImages(result.imageCount);
       setDetectedTables(result.tableCount);
 
-      if (result.fileType === 'pdf' && entryCondition === 'word_ready') {
-        setEntryCondition('pdf');
-      }
+      const inferredCond: EntryConditionId =
+        result.fileType === 'pdf' && entryCondition === 'word_ready' ? 'pdf' : entryCondition;
+      setEntryCondition(inferredCond);
 
       if (result.imageCount > 0) {
         setWantsToAddImagesWhenZero(false);
@@ -119,8 +158,18 @@ export default function DynamicQuoter() {
       } else {
         setWantsImageEditing(false);
       }
+
+      syncManualFromDetected({
+        condition: inferredCond,
+        pages: result.pageCount,
+        images: result.imageCount,
+        tables: result.tableCount,
+        size: bookSize,
+      });
     } catch {
-      setFormError('No se pudo analizar el archivo automáticamente. Puedes ajustar los valores manualmente.');
+      setFormError(
+        'No se pudo analizar el archivo automáticamente. Puedes ajustar los valores y confirmar tus características reales.'
+      );
     } finally {
       setIsAnalyzing(false);
     }
@@ -129,6 +178,7 @@ export default function DynamicQuoter() {
   const loadSampleFileForAnalysis = async (sampleType: 'docx' | 'pdf' | 'rich_demo') => {
     setIsAnalyzing(true);
     setFormError('');
+    setSpecsAgreement('pending');
     try {
       if (sampleType === 'rich_demo') {
         setAnalysisResult({
@@ -157,6 +207,13 @@ export default function DynamicQuoter() {
         if (!bookTitle) {
           setBookTitle('Crónicas y Genealogía del Valle');
         }
+        syncManualFromDetected({
+          condition: entryCondition,
+          pages: 164,
+          images: 6,
+          tables: 4,
+          size: bookSize,
+        });
       } else {
         const url =
           sampleType === 'docx'
@@ -174,7 +231,15 @@ export default function DynamicQuoter() {
         setDetectedPages(result.pageCount);
         setDetectedImages(result.imageCount);
         setDetectedTables(result.tableCount);
-        if (sampleType === 'pdf') setEntryCondition('pdf');
+        const cond: EntryConditionId = sampleType === 'pdf' ? 'pdf' : 'word_ready';
+        setEntryCondition(cond);
+        syncManualFromDetected({
+          condition: cond,
+          pages: result.pageCount,
+          images: result.imageCount,
+          tables: result.tableCount,
+          size: bookSize,
+        });
       }
     } catch {
       setFormError('Error al cargar el archivo de muestra.');
@@ -186,23 +251,69 @@ export default function DynamicQuoter() {
   const effectiveImagesToAdd =
     detectedImages === 0 && wantsToAddImagesWhenZero ? imagesToAdd : 0;
 
+  const detectedSpecsSnapshot: ProjectSpecsSnapshot = {
+    fileName: analysisResult?.fileName || 'Entrada_manual',
+    fileType: analysisResult?.fileType || entryCondition,
+    entryCondition,
+    pages: detectedPages,
+    images: detectedImages,
+    wantsImageEditing,
+    imagesToAdd: effectiveImagesToAdd,
+    tables: detectedTables,
+    tableSpecifications,
+    bookSize,
+  };
+
+  const clientSpecsSnapshot: ProjectSpecsSnapshot =
+    specsAgreement === 'disagree'
+      ? {
+          fileName: analysisResult?.fileName || 'Declaracion_manual_cliente',
+          fileType: analysisResult?.fileType || manualCondition,
+          entryCondition: manualCondition,
+          pages: manualPages,
+          images: manualImages,
+          wantsImageEditing: manualWantsEditImages,
+          imagesToAdd: manualWantsAddImages ? manualImagesToAdd : 0,
+          tables: manualTables,
+          tableSpecifications: manualTableSpecs,
+          bookSize: manualBookSize,
+          clientNotes: manualClientNotes,
+        }
+      : detectedSpecsSnapshot;
+
+  const activeSpecs = specsAgreement === 'disagree' ? clientSpecsSnapshot : detectedSpecsSnapshot;
+
   const breakdown = calculateQuoteBreakdown({
     clientName: clientName || 'Autor gmDEI',
     clientEmail: clientEmail || 'autor@ejemplo.com',
     clientPhone: clientPhone || '59170000000',
     bookTitle: bookTitle || 'Obra Editorial en Diagramación',
-    bookSize,
-    entryCondition,
-    detectedPages,
-    detectedImages,
-    wantsImageEditing,
-    imagesToAdd: effectiveImagesToAdd,
-    detectedTables,
-    tableSpecifications,
+    bookSize: activeSpecs.bookSize,
+    entryCondition: activeSpecs.entryCondition,
+    detectedPages: activeSpecs.pages,
+    detectedImages: activeSpecs.images,
+    wantsImageEditing: activeSpecs.wantsImageEditing,
+    imagesToAdd: activeSpecs.imagesToAdd,
+    detectedTables: activeSpecs.tables,
+    tableSpecifications: activeSpecs.tableSpecifications,
     correctionChannel: correctionChannel || 'whatsapp',
     pricing,
   });
 
+  // Prellenar monto exacto 50% al generar firma si aún está vacío
+  useEffect(() => {
+    if (signatureStampedUrl && !reportedDepositAmount) {
+      setReportedDepositAmount(breakdown.deposit50.toFixed(2));
+    }
+  }, [signatureStampedUrl, breakdown.deposit50, reportedDepositAmount]);
+
+  const parsedReportedAmount = Number(reportedDepositAmount.replace(',', '.'));
+  const isStrict50AmountValid =
+    reportedDepositAmount.trim() !== '' &&
+    Number.isFinite(parsedReportedAmount) &&
+    Math.abs(parsedReportedAmount - breakdown.deposit50) < 0.01;
+
+  // Helpers del canvas de firma
   const getCoordinates = (
     e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>
   ) => {
@@ -238,9 +349,7 @@ export default function DynamicQuoter() {
     setHasSignatureStrokes(true);
   };
 
-  const draw = (
-    e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>
-  ) => {
+  const draw = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     if (!isDrawing) return;
     const canvas = canvasRef.current;
     const ctx = canvas?.getContext('2d');
@@ -250,9 +359,7 @@ export default function DynamicQuoter() {
     ctx.stroke();
   };
 
-  const stopDrawing = () => {
-    setIsDrawing(false);
-  };
+  const stopDrawing = () => setIsDrawing(false);
 
   const clearSignature = () => {
     const canvas = canvasRef.current;
@@ -263,19 +370,39 @@ export default function DynamicQuoter() {
     setSignatureStampedUrl('');
   };
 
+  const handleTransferProofChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setTransferProofFile(file);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setTransferProofPreview(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleGenerateAndStampPdf = async (stampSignature: boolean) => {
     setFormError('');
 
+    if (specsAgreement !== 'agree') {
+      setFormError(
+        'Primero debes confirmar en la Etapa 1 si estás de acuerdo con los datos detectados.'
+      );
+      return;
+    }
+
     if (!correctionChannel) {
       setFormError(
-        'Debes elegir obligatoriamente tu CANAL ÚNICO de correcciones (WhatsApp o Email) en el acordeón 3 antes de emitir o firmar el contrato PDF.'
+        'Debes elegir obligatoriamente tu CANAL ÚNICO de correcciones (WhatsApp o Email) antes de emitir o firmar el contrato PDF.'
       );
       return;
     }
 
     if (detectedTables > 0 && !tableSpecifications.trim()) {
       setFormError(
-        'El archivo contiene tablas detectadas. Por favor escribe la especificación de las tablas en el acordeón 2.'
+        'El archivo contiene tablas detectadas. Por favor escribe la especificación de las tablas en la Etapa 1.'
       );
       return;
     }
@@ -283,7 +410,9 @@ export default function DynamicQuoter() {
     let sigDataUrl = signatureStampedUrl;
     if (stampSignature) {
       if (!hasSignatureStrokes || !canvasRef.current) {
-        setFormError('Por favor traza tu firma electrónica en el recuadro antes de estamparla en el PDF.');
+        setFormError(
+          'Por favor traza tu firma electrónica en el recuadro antes de estamparla en el PDF.'
+        );
         return;
       }
       sigDataUrl = canvasRef.current.toDataURL('image/png');
@@ -321,30 +450,95 @@ export default function DynamicQuoter() {
     }
   };
 
-  const handleConfirm50PaymentAndCreateAccount = async (e: React.FormEvent) => {
+  // ETAPA 2 -> Discrepancia detectada -> Enviar a revisión humana (pending_human_review)
+  const handleSendToHumanReview = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
 
-    if (!signatureStampedUrl) {
-      setFormError('El link de pago del 50 % solo se libera tras estampar tu firma electrónica en el contrato PDF.');
-      return;
-    }
-    if (!correctionChannel) {
-      setFormError('Selecciona el canal único obligatorio de correcciones (WhatsApp o Email).');
-      return;
-    }
-    if (!clientName.trim() || !clientEmail.trim() || !bookTitle.trim()) {
-      setFormError('Por favor completa tu nombre, correo electrónico y el título del libro.');
+    if (!clientName.trim() || !clientEmail.trim() || !clientPhone.trim() || !bookTitle.trim()) {
+      setFormError(
+        'Por favor completa tu nombre, correo, WhatsApp y título del libro para que el equipo humano de gmDEI pueda contactarte.'
+      );
       return;
     }
 
-    setIsProcessingPayment(true);
+    setIsSubmitting(true);
     try {
+      const { project } = await createProjectPendingHumanReview({
+        projectCode,
+        clientName,
+        clientEmail,
+        clientPhone,
+        password: clientPassword || 'GMDEI-2026!',
+        bookTitle,
+        bookSize: manualBookSize,
+        detectedSpecs: detectedSpecsSnapshot,
+        clientSpecs: clientSpecsSnapshot,
+        correctionChannel: correctionChannel || 'whatsapp',
+        totalCost: breakdown.totalCost,
+        deposit50: breakdown.deposit50,
+      });
+
+      setResultModal({
+        mode: 'human_review',
+        email: project.clientEmail,
+        password: clientPassword || 'GMDEI-2026!',
+        code: project.code,
+      });
+    } catch {
+      setFormError('No se pudo registrar la solicitud de revisión humana. Intenta nuevamente.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // ETAPA 3 -> Confirmar pago ESTRICTO del 50 % + foto comprobante + despacho a WhatsApp gmDEI
+  const handleSubmitStrict50Payment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError('');
+
+    if (specsAgreement !== 'agree') {
+      setFormError('Completa primero la confirmación de la Etapa 1.');
+      return;
+    }
+    if (!signatureStampedUrl) {
+      setFormError('Debes estampar tu firma electrónica en el contrato PDF antes de registrar el pago.');
+      return;
+    }
+    if (!correctionChannel) {
+      setFormError('Selecciona tu canal único obligatorio de correcciones (WhatsApp o Email).');
+      return;
+    }
+    if (!clientName.trim() || !clientEmail.trim() || !clientPhone.trim() || !bookTitle.trim()) {
+      setFormError('Completa los datos del autor (nombre, teléfono, correo) y el título del libro.');
+      return;
+    }
+    if (!isStrict50AmountValid) {
+      setFormError(
+        `El monto del depósito debe coincidir exactamente con el 50 % calculado en la cotización: USD ${breakdown.deposit50.toFixed(
+          2
+        )}.`
+      );
+      return;
+    }
+    if (!strict50Confirmed) {
+      setFormError('Marca la casilla de confirmación explícita del depósito estricto del 50 %.');
+      return;
+    }
+    if (!transferProofFile) {
+      setFormError('Adjunta la foto o comprobante de tu transferencia bancaria para continuar.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const uploaded = await uploadEvidenceFile(transferProofFile, `payment-proofs/${projectCode}`);
+
       const { project } = await registerClientAndCreateProjectAfterPayment({
         projectCode,
         clientName,
         clientEmail,
-        clientPhone: clientPhone || '59170000000',
+        clientPhone,
         password: clientPassword || 'GMDEI-2026!',
         bookTitle,
         bookSize,
@@ -355,21 +549,51 @@ export default function DynamicQuoter() {
         imagesToAdd: effectiveImagesToAdd,
         detectedTables,
         tableSpecifications,
+        detectedSpecs: detectedSpecsSnapshot,
+        clientSpecs: detectedSpecsSnapshot,
+        specsMatch: true,
         correctionChannel,
         totalCost: breakdown.totalCost,
         deposit50: breakdown.deposit50,
+        paymentAmountReported: parsedReportedAmount,
+        paymentProofUrl: uploaded.url,
+        paymentProofName: uploaded.fileName,
         signatureDataUrl: signatureStampedUrl,
       });
 
-      setCreatedCredentialsModal({
+      const receiptLinkText = uploaded.url.startsWith('http')
+        ? uploaded.url
+        : `Archivo adjunto en expediente gmDEI (${uploaded.fileName})`;
+
+      const waMessage = [
+        `📘 *CONFIRMACIÓN DE DEPÓSITO 50 % — gmDEI EDITORIAL*`,
+        `• Código de proyecto: ${project.code}`,
+        `• Autor: ${project.clientName}`,
+        `• Teléfono: ${project.clientPhone}`,
+        `• Correo: ${project.clientEmail}`,
+        `• Título del libro: "${project.bookTitle}"`,
+        `• Monto exacto 50 % transferido: USD ${project.deposit50.toFixed(2)}`,
+        `• Canal único elegido: ${project.correctionChannel.toUpperCase()}`,
+        `• Comprobante: ${receiptLinkText}`,
+      ].join('\n');
+
+      const waUrl = `https://wa.me/${pricing.whatsapp_official.replace(
+        /\D/g,
+        ''
+      )}?text=${encodeURIComponent(waMessage)}`;
+
+      setResultModal({
+        mode: 'payment_validation',
         email: project.clientEmail,
         password: clientPassword || 'GMDEI-2026!',
         code: project.code,
+        deposit50: project.deposit50,
+        whatsappUrl: waUrl,
       });
     } catch {
-      setFormError('No se pudo procesar el alta del proyecto. Intenta nuevamente.');
+      setFormError('No se pudo registrar el comprobante de transferencia. Intenta nuevamente.');
     } finally {
-      setIsProcessingPayment(false);
+      setIsSubmitting(false);
     }
   };
 
@@ -377,133 +601,118 @@ export default function DynamicQuoter() {
     <section
       id="cotizador"
       aria-labelledby="quoter-heading"
-      className="relative z-20 border-b-2 border-[#151515] bg-[#F7F4EE] py-24"
+      className="relative z-20 border-b border-[#DCE4E4] bg-[#F7F4EE] py-20"
     >
       <div className="mx-auto max-w-7xl px-6 lg:px-10">
-      <div className="mx-auto max-w-3xl text-center">
-        <span className="inline-flex items-center gap-2 border border-[#151515] bg-white px-4 py-1.5 text-xs font-bold uppercase tracking-[0.18em] text-[#07517A] shadow-2xs">
-          <Sparkles className="h-3.5 w-3.5 text-[#E93416]" />
-          COTIZADOR INTELIGENTE Y FIRMA DIGITAL
-        </span>
-        <h2
-          id="quoter-heading"
-          className="type-poster mt-4 text-4xl text-[#07517A] sm:text-6xl"
-        >
-          Configura tu proyecto en 4 bloques.
-        </h2>
-        <p className="mt-3 text-base font-medium text-[#193847]">
-          Sin formularios interminables: abre cada sección a tu ritmo, sube tu archivo para
-          inspección automática y firma en pantalla para liberar tu acceso.
-        </p>
-      </div>
-
-      <form
-        onSubmit={handleConfirm50PaymentAndCreateAccount}
-        aria-labelledby="quoter-heading"
-        className="mt-14 grid grid-cols-1 gap-10 lg:grid-cols-12 lg:items-start"
-      >
-        {/* COLUMNA IZQUIERDA (7 cols): 4 Acordeones Desplegables (<details>) limpios y desahogados */}
-        <div className="space-y-5 lg:col-span-7">
-          {/* ACORDEÓN 1 (Abierto por defecto): Condición de Entrada (Escalera 0 a +4) */}
-          <details
-            open
-            className="editorial-disclosure group rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs"
+        <div className="mx-auto max-w-3xl text-center">
+          <span className="inline-flex items-center gap-2 rounded-full border border-[#07517A]/20 bg-white px-4 py-1.5 text-xs font-bold uppercase tracking-[0.16em] text-[#07517A] shadow-2xs">
+            <Sparkles className="h-3.5 w-3.5 text-[#E93416]" aria-hidden="true" />
+            ETAPAS 1, 2 Y 3 · DIAGNÓSTICO, RUTA Y COTIZACIÓN CON FIRMA
+          </span>
+          <h2
+            id="quoter-heading"
+            className="font-editorial mt-4 text-3xl font-bold text-[#07517A] sm:text-5xl"
           >
-            <summary className="text-lg font-bold text-[#07517A]">
-              <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-                <span>1. Escalera de Entrada hacia Word Listo (+4)</span>
-                <span className="rounded-full bg-[#FFF5F2] px-3 py-1 text-xs font-bold text-[#E93416]">
-                  Seleccionado: {breakdown.conditionObj.badge} · {breakdown.conditionObj.title.split('(')[0]}
-                </span>
-              </div>
-            </summary>
+            Cotiza tu manuscrito en segundos y protege cada detalle.
+          </h2>
+          <p className="mt-3 text-base text-[#425B69]">
+            Detectamos tu archivo automáticamente, confirmamos contigo que todo coincida y definimos
+            tu ruta editorial con transparencia total.
+          </p>
+        </div>
 
-            <div className="mt-6 border-t border-[#DCE4E4] pt-5">
-              <fieldset>
-                <legend className="text-xs font-bold uppercase tracking-wider text-[#526C7A] mb-3">
-                  Elige cómo entregas tu original (prerrequisitos hasta Word listo para estilado):
-                </legend>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  {ENTRY_CONDITIONS_LADDER.map((cond) => {
-                    const isSelected = entryCondition === cond.id;
-                    const surchargeAmount = Number(pricing[cond.surchargeKey] || 0);
-                    return (
-                      <label
-                        key={cond.id}
-                        htmlFor={`cond-${cond.id}`}
-                        className={`flex cursor-pointer flex-col justify-between rounded-xl border p-4 transition ${
-                          isSelected
-                            ? 'border-2 border-[#E93416] bg-[#FFF6F3] shadow-xs'
-                            : 'border-[#DCE4E4] bg-white hover:border-[#07517A]/50'
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`inline-flex h-6 w-8 items-center justify-center rounded text-xs font-bold ${
-                                cond.badge === '+4'
-                                  ? 'bg-[#28765A] text-white'
-                                  : cond.badge === '0'
-                                  ? 'bg-[#E93416] text-white'
-                                  : 'bg-[#07517A] text-white'
-                              }`}
-                            >
-                              {cond.badge}
-                            </span>
-                            <input
-                              id={`cond-${cond.id}`}
-                              type="radio"
-                              name="entryCondition"
-                              value={cond.id}
-                              checked={isSelected}
-                              onChange={() => setEntryCondition(cond.id)}
-                              className="h-4 w-4 accent-[#E93416]"
-                            />
-                          </div>
-                          <p className="mt-2.5 text-sm font-bold text-[#07517A]">
-                            {cond.title}
-                          </p>
-                          <p className="mt-1 text-xs text-[#526C7A]">{cond.subtitle}</p>
-                        </div>
-
-                        <div className="mt-3 flex items-center justify-between border-t border-[#DCE4E4]/70 pt-2 text-[11px] font-bold">
-                          <span className="text-[#526C7A]">
-                            {cond.prerequisiteSteps.length} paso(s) a +4
-                          </span>
-                          <span className="text-[#E93416]">
-                            {surchargeAmount === 0 ? 'Base (+USD 0)' : `+ USD ${surchargeAmount}`}
-                          </span>
-                        </div>
-                      </label>
-                    );
-                  })}
+        <div className="mt-12 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
+          {/* COLUMNA IZQUIERDA (7 cols): ETAPA 1, ETAPA 2 y ETAPA 3 */}
+          <div className="space-y-6 lg:col-span-7">
+            {/* ==============================================================
+                ETAPA 1: DETECCIÓN AUTOMÁTICA + CONFIRMACIÓN OBLIGATORIA
+               ============================================================== */}
+            <div className="rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-7">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F6] pb-4">
+                <div>
+                  <span className="font-mono text-xs font-bold uppercase tracking-widest text-[#E93416]">
+                    ETAPA 01 · DETECCIÓN + CONFIRMACIÓN OBLIGATORIA
+                  </span>
+                  <h3 className="font-editorial mt-0.5 text-xl font-bold text-[#07517A]">
+                    1. Sube tu archivo y verifica el resultado detectado
+                  </h3>
                 </div>
-              </fieldset>
-            </div>
-          </details>
-
-          {/* ACORDEÓN 2: Analizador Automático (.docx / .pdf) de Páginas, Imágenes y Tablas */}
-          <details
-            open
-            className="editorial-disclosure rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs"
-          >
-            <summary className="text-lg font-bold text-[#07517A]">
-              <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-                <span>2. Inspector Automático de Archivo (.DOCX / .PDF)</span>
-                <span className="rounded-full bg-[#F7F4EE] px-3 py-1 text-xs font-bold text-[#07517A]">
+                <span className="rounded-full bg-[#F0F6FA] px-3 py-1 text-xs font-bold text-[#07517A]">
                   {detectedPages} págs · {detectedImages} img · {detectedTables} tablas
                 </span>
               </div>
-            </summary>
 
-            <div className="mt-6 border-t border-[#DCE4E4] pt-5 space-y-5">
-              <div className="rounded-xl border-2 border-dashed border-[#07517A]/30 bg-[#F7F4EE]/60 p-5 text-center">
-                <FileSearch className="mx-auto h-8 w-8 text-[#07517A]" />
+              {/* Escalera de Entrada */}
+              <div className="mt-5">
+                <fieldset>
+                  <legend className="mb-2.5 text-xs font-bold uppercase tracking-wider text-[#526C7A]">
+                    Formato de tu archivo original (Escalera hacia Word Listo +4):
+                  </legend>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                    {ENTRY_CONDITIONS_LADDER.map((cond) => {
+                      const isSelected = entryCondition === cond.id;
+                      const surchargeAmount = Number(pricing[cond.surchargeKey] || 0);
+                      return (
+                        <label
+                          key={cond.id}
+                          htmlFor={`cond-${cond.id}`}
+                          className={`flex cursor-pointer flex-col justify-between rounded-xl border p-3.5 transition ${
+                            isSelected
+                              ? 'border-2 border-[#E93416] bg-[#FFF6F3]'
+                              : 'border-[#DCE4E4] bg-white hover:border-[#07517A]/50'
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`inline-flex h-6 w-8 items-center justify-center rounded text-xs font-bold ${
+                                  cond.badge === '+4'
+                                    ? 'bg-[#28765A] text-white'
+                                    : cond.badge === '0'
+                                    ? 'bg-[#E93416] text-white'
+                                    : 'bg-[#07517A] text-white'
+                                }`}
+                              >
+                                {cond.badge}
+                              </span>
+                              <input
+                                id={`cond-${cond.id}`}
+                                type="radio"
+                                name="entryCondition"
+                                value={cond.id}
+                                checked={isSelected}
+                                onChange={() => {
+                                  setEntryCondition(cond.id);
+                                  setSpecsAgreement('pending');
+                                }}
+                                className="h-4 w-4 accent-[#E93416]"
+                              />
+                            </div>
+                            <p className="mt-2 text-xs font-bold text-[#07517A]">{cond.title}</p>
+                          </div>
+                          <div className="mt-2 flex items-center justify-between border-t border-[#EEF2F6] pt-1.5 text-[11px] font-bold">
+                            <span className="text-[#526C7A]">
+                              {cond.prerequisiteSteps.length} paso(s)
+                            </span>
+                            <span className="text-[#E93416]">
+                              {surchargeAmount === 0 ? 'Base (+USD 0)' : `+ USD ${surchargeAmount}`}
+                            </span>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              </div>
+
+              {/* Zona de carga y análisis automático */}
+              <div className="mt-5 rounded-xl border-2 border-dashed border-[#07517A]/30 bg-[#F7F4EE]/60 p-5 text-center">
+                <FileSearch className="mx-auto h-7 w-7 text-[#07517A]" aria-hidden="true" />
                 <label
                   htmlFor="manuscriptFile"
                   className="mt-2 block cursor-pointer text-sm font-bold text-[#07517A] hover:underline"
                 >
-                  Sube tu archivo .docx o .pdf para detectar imágenes y tablas
+                  Sube tu archivo .docx o .pdf para análisis automático
                 </label>
                 <input
                   id="manuscriptFile"
@@ -514,25 +723,25 @@ export default function DynamicQuoter() {
                   className="mt-2 text-xs text-[#526C7A] file:mr-3 file:rounded-lg file:border-0 file:bg-[#07517A] file:px-4 file:py-2 file:text-xs file:font-bold file:text-white"
                 />
 
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-2 pt-2">
+                <div className="mt-3 flex flex-wrap items-center justify-center gap-2 pt-1">
                   <button
                     type="button"
                     onClick={() => loadSampleFileForAnalysis('docx')}
-                    className="rounded-lg border border-[#07517A]/30 bg-white px-2.5 py-1 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
+                    className="rounded-lg border border-[#07517A]/30 bg-white px-2.5 py-1.5 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
                   >
                     Probar .docx real
                   </button>
                   <button
                     type="button"
                     onClick={() => loadSampleFileForAnalysis('pdf')}
-                    className="rounded-lg border border-[#07517A]/30 bg-white px-2.5 py-1 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
+                    className="rounded-lg border border-[#07517A]/30 bg-white px-2.5 py-1.5 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
                   >
                     Probar .pdf real
                   </button>
                   <button
                     type="button"
                     onClick={() => loadSampleFileForAnalysis('rich_demo')}
-                    className="rounded-lg border border-[#E93416]/40 bg-[#FFF5F2] px-2.5 py-1 text-xs font-bold text-[#E93416] hover:bg-[#E93416] hover:text-white"
+                    className="rounded-lg border border-[#E93416]/40 bg-[#FFF5F2] px-2.5 py-1.5 text-xs font-bold text-[#E93416] hover:bg-[#E93416] hover:text-white"
                   >
                     Simular 6 imágenes + 4 tablas
                   </button>
@@ -540,38 +749,44 @@ export default function DynamicQuoter() {
               </div>
 
               {isAnalyzing && (
-                <div role="status" className="rounded-lg bg-[#07517A] p-3 text-xs font-bold text-white">
-                  Analizando estructura interna del documento...
+                <div role="status" className="mt-4 rounded-xl bg-[#07517A] p-3 text-xs font-bold text-white">
+                  Analizando estructura XML / PDF del documento...
                 </div>
               )}
 
               {analysisResult && (
-                <div className="rounded-xl border border-[#28765A]/40 bg-[#E8F2ED] p-3.5 text-xs text-[#193847]">
-                  <strong className="text-[#28765A]">✓ {analysisResult.fileName}:</strong>{' '}
+                <div className="mt-4 rounded-xl border border-[#28765A]/40 bg-[#E8F2ED] p-3.5 text-xs text-[#193847]">
+                  <strong className="text-[#1E634B]">✓ Detectado en {analysisResult.fileName}:</strong>{' '}
                   {analysisResult.details.join(' · ')}
                 </div>
               )}
 
-              <div className="grid grid-cols-3 gap-3">
-                <div className="rounded-xl border border-[#DCE4E4] bg-[#F7F4EE]/50 p-3">
+              {/* Resumen editable de detección inicial */}
+              <div className="mt-4 grid grid-cols-3 gap-3">
+                <div className="rounded-xl border border-[#DCE4E4] bg-[#F8FAFC] p-3">
                   <label htmlFor="detectedPages" className="block text-[11px] font-bold text-[#07517A]">
-                    Páginas
+                    Páginas detectadas
                   </label>
                   <input
                     id="detectedPages"
+                    name="detectedPages"
                     type="number"
                     min={1}
                     value={detectedPages}
-                    onChange={(e) => setDetectedPages(Math.max(1, Number(e.target.value)))}
+                    onChange={(e) => {
+                      setDetectedPages(Math.max(1, Number(e.target.value)));
+                      setSpecsAgreement('pending');
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 text-sm font-bold text-[#07517A]"
                   />
                 </div>
-                <div className="rounded-xl border border-[#DCE4E4] bg-[#F7F4EE]/50 p-3">
+                <div className="rounded-xl border border-[#DCE4E4] bg-[#F8FAFC] p-3">
                   <label htmlFor="detectedImages" className="block text-[11px] font-bold text-[#07517A]">
-                    Imágenes
+                    Imágenes detectadas
                   </label>
                   <input
                     id="detectedImages"
+                    name="detectedImages"
                     type="number"
                     min={0}
                     value={detectedImages}
@@ -582,29 +797,34 @@ export default function DynamicQuoter() {
                         setWantsToAddImagesWhenZero(false);
                         setImagesToAdd(0);
                       }
+                      setSpecsAgreement('pending');
                     }}
                     className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 text-sm font-bold text-[#07517A]"
                   />
                 </div>
-                <div className="rounded-xl border border-[#DCE4E4] bg-[#F7F4EE]/50 p-3">
+                <div className="rounded-xl border border-[#DCE4E4] bg-[#F8FAFC] p-3">
                   <label htmlFor="detectedTables" className="block text-[11px] font-bold text-[#07517A]">
-                    Tablas
+                    Tablas detectadas
                   </label>
                   <input
                     id="detectedTables"
+                    name="detectedTables"
                     type="number"
                     min={0}
                     value={detectedTables}
-                    onChange={(e) => setDetectedTables(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => {
+                      setDetectedTables(Math.max(0, Number(e.target.value)));
+                      setSpecsAgreement('pending');
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 text-sm font-bold text-[#07517A]"
                   />
                 </div>
               </div>
 
-              {/* Pregunta condicional: Si tiene imágenes */}
+              {/* Opciones condicionales sobre lo detectado */}
               {detectedImages > 0 && (
-                <div className="rounded-xl border border-[#07517A]/30 bg-[#F0F6FA] p-4">
-                  <label className="flex cursor-pointer items-center gap-3 text-sm font-bold text-[#07517A]">
+                <div className="mt-4 rounded-xl border border-[#07517A]/25 bg-[#F0F6FA] p-3.5">
+                  <label className="flex cursor-pointer items-center gap-3 text-xs font-bold text-[#07517A] sm:text-sm">
                     <input
                       type="checkbox"
                       checked={wantsImageEditing}
@@ -619,10 +839,9 @@ export default function DynamicQuoter() {
                 </div>
               )}
 
-              {/* Pregunta condicional: Si NO tiene imágenes */}
               {detectedImages === 0 && (
-                <div className="rounded-xl border border-[#E93416]/30 bg-[#FFF6F3] p-4 space-y-3">
-                  <label className="flex cursor-pointer items-center gap-3 text-sm font-bold text-[#07517A]">
+                <div className="mt-4 space-y-2.5 rounded-xl border border-[#E93416]/25 bg-[#FFF6F3] p-3.5">
+                  <label className="flex cursor-pointer items-center gap-3 text-xs font-bold text-[#07517A] sm:text-sm">
                     <input
                       type="checkbox"
                       checked={wantsToAddImagesWhenZero}
@@ -634,7 +853,7 @@ export default function DynamicQuoter() {
                       className="h-4 w-4 accent-[#E93416]"
                     />
                     <span>
-                      No se detectaron imágenes. ¿Deseas agregar imágenes al libro? (USD{' '}
+                      No se detectaron imágenes. ¿Deseas agregar imágenes nuevas? (USD{' '}
                       {pricing.image_insert_cost}/img)
                     </span>
                   </label>
@@ -656,431 +875,995 @@ export default function DynamicQuoter() {
                 </div>
               )}
 
-              {/* Pregunta condicional: Si tiene tablas */}
               {detectedTables > 0 && (
-                <div className="rounded-xl border border-[#07517A]/35 bg-[#F7F4EE] p-4">
+                <div className="mt-4 rounded-xl border border-[#07517A]/30 bg-[#F7F4EE] p-3.5">
                   <label htmlFor="tableSpecifications" className="block text-xs font-bold text-[#07517A]">
-                    Especificación obligatoria de las {detectedTables} tablas detectadas (+ USD{' '}
+                    Especificación de las {detectedTables} tablas detectadas (+ USD{' '}
                     {(detectedTables * pricing.table_layout_cost).toFixed(2)}): *
                   </label>
                   <textarea
                     id="tableSpecifications"
                     rows={2}
-                    required={detectedTables > 0}
                     value={tableSpecifications}
                     onChange={(e) => setTableSpecifications(e.target.value)}
-                    placeholder="Indica estructura, columnas o estilo de las tablas..."
-                    className="mt-2 w-full rounded-lg border border-[#767676] bg-white p-2.5 text-xs"
+                    placeholder="Indica estructura, columnas o estilo deseado para las tablas..."
+                    className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white p-2.5 text-xs"
+                  />
+                </div>
+              )}
+
+              {/* CONFIRMACIÓN OBLIGATORIA DE ETAPA 1 */}
+              <div className="mt-6 rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-5">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#E93416]">
+                  Confirmación obligatoria · Etapa 1
+                </p>
+                <p className="mt-1 text-sm font-bold text-[#07517A]">
+                  ¿Estás de acuerdo con el resultado detectado ({detectedPages} páginas,{' '}
+                  {detectedImages} imágenes, {detectedTables} tablas y formato{' '}
+                  {breakdown.conditionObj.badge})?
+                </p>
+
+                <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpecsAgreement('agree');
+                      setFormError('');
+                    }}
+                    className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-4 py-3 text-xs font-bold transition ${
+                      specsAgreement === 'agree'
+                        ? 'border-[#28765A] bg-[#28765A] text-white shadow-sm'
+                        : 'border-[#28765A]/40 bg-white text-[#1E634B] hover:border-[#28765A]'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Sí, estoy de acuerdo con lo detectado
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpecsAgreement('disagree');
+                      syncManualFromDetected({
+                        condition: entryCondition,
+                        pages: detectedPages,
+                        images: detectedImages,
+                        tables: detectedTables,
+                        size: bookSize,
+                      });
+                      setFormError('');
+                    }}
+                    className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 px-4 py-3 text-xs font-bold transition ${
+                      specsAgreement === 'disagree'
+                        ? 'border-purple-700 bg-purple-700 text-white shadow-sm'
+                        : 'border-purple-400 bg-white text-purple-800 hover:border-purple-700'
+                    }`}
+                  >
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    No estoy de acuerdo · Indicar datos reales
+                  </button>
+                </div>
+
+                {/* FORMULARIO MANUAL ANTE DISCREPANCIA (client_specs) */}
+                {specsAgreement === 'disagree' && (
+                  <div className="mt-5 space-y-4 rounded-xl border border-purple-300 bg-white p-5">
+                    <div>
+                      <h4 className="text-sm font-bold text-purple-900">
+                        Especifica las características reales de tu proyecto
+                      </h4>
+                      <p className="mt-0.5 text-xs text-[#526C7A]">
+                        Guardaremos tanto lo detectado automáticamente como tus datos reales para
+                        que el equipo humano de gmDEI lo analice antes de cotizar.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label
+                          htmlFor="manualCondition"
+                          className="block text-xs font-bold text-[#07517A]"
+                        >
+                          Formato / Condición real del archivo:
+                        </label>
+                        <select
+                          id="manualCondition"
+                          value={manualCondition}
+                          onChange={(e) => setManualCondition(e.target.value as EntryConditionId)}
+                          className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
+                        >
+                          {ENTRY_CONDITIONS_LADDER.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              [{c.badge}] {c.title}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label
+                          htmlFor="manualBookSize"
+                          className="block text-xs font-bold text-[#07517A]"
+                        >
+                          Tamaño real del libro:
+                        </label>
+                        <select
+                          id="manualBookSize"
+                          value={manualBookSize}
+                          onChange={(e) => setManualBookSize(e.target.value)}
+                          className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
+                        >
+                          <option value="14 x 21 cm (Novela / Ensayo)">14 × 21 cm (Novela / Ensayo)</option>
+                          <option value="15 x 21 cm (Estándar Editorial)">15 × 21 cm (Estándar Editorial)</option>
+                          <option value="17 x 24 cm (Académico / Técnico)">17 × 24 cm (Académico / Técnico)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label htmlFor="manualPages" className="block text-xs font-bold text-[#07517A]">
+                          Páginas reales estimadas:
+                        </label>
+                        <input
+                          id="manualPages"
+                          type="number"
+                          min={1}
+                          value={manualPages}
+                          onChange={(e) => setManualPages(Math.max(1, Number(e.target.value)))}
+                          className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-xs font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="manualTables" className="block text-xs font-bold text-[#07517A]">
+                          Cantidad real de tablas:
+                        </label>
+                        <input
+                          id="manualTables"
+                          type="number"
+                          min={0}
+                          value={manualTables}
+                          onChange={(e) => setManualTables(Math.max(0, Number(e.target.value)))}
+                          className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-xs font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label htmlFor="manualImages" className="block text-xs font-bold text-[#07517A]">
+                          Imágenes existentes en tu archivo:
+                        </label>
+                        <input
+                          id="manualImages"
+                          type="number"
+                          min={0}
+                          value={manualImages}
+                          onChange={(e) => setManualImages(Math.max(0, Number(e.target.value)))}
+                          className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-xs font-bold"
+                        />
+                      </div>
+
+                      <div className="flex flex-col justify-center gap-2 pt-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#193847]">
+                          <input
+                            type="checkbox"
+                            checked={manualWantsEditImages}
+                            onChange={(e) => setManualWantsEditImages(e.target.checked)}
+                            className="h-4 w-4 accent-purple-700"
+                          />
+                          Tiene imágenes para editar / retocar
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#193847]">
+                          <input
+                            type="checkbox"
+                            checked={manualWantsAddImages}
+                            onChange={(e) => {
+                              setManualWantsAddImages(e.target.checked);
+                              if (e.target.checked && manualImagesToAdd === 0) setManualImagesToAdd(3);
+                            }}
+                            className="h-4 w-4 accent-purple-700"
+                          />
+                          Deseo agregar imágenes nuevas
+                        </label>
+                      </div>
+                    </div>
+
+                    {manualWantsAddImages && (
+                      <div>
+                        <label
+                          htmlFor="manualImagesToAdd"
+                          className="block text-xs font-bold text-[#07517A]"
+                        >
+                          ¿Cuántas imágenes nuevas deseas agregar?
+                        </label>
+                        <input
+                          id="manualImagesToAdd"
+                          type="number"
+                          min={1}
+                          value={manualImagesToAdd}
+                          onChange={(e) => setManualImagesToAdd(Math.max(1, Number(e.target.value)))}
+                          className="mt-1 w-32 rounded-lg border border-[#767676] px-3 py-1.5 text-xs font-bold"
+                        />
+                      </div>
+                    )}
+
+                    {manualTables > 0 && (
+                      <div>
+                        <label
+                          htmlFor="manualTableSpecs"
+                          className="block text-xs font-bold text-[#07517A]"
+                        >
+                          Detalle real de tus tablas:
+                        </label>
+                        <input
+                          id="manualTableSpecs"
+                          type="text"
+                          value={manualTableSpecs}
+                          onChange={(e) => setManualTableSpecs(e.target.value)}
+                          placeholder="Ej. 6 tablas financieras y cronológicas a dos columnas"
+                          className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-xs"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label
+                        htmlFor="manualClientNotes"
+                        className="block text-xs font-bold text-[#07517A]"
+                      >
+                        Explica brevemente la diferencia detectada:
+                      </label>
+                      <textarea
+                        id="manualClientNotes"
+                        rows={2}
+                        value={manualClientNotes}
+                        onChange={(e) => setManualClientNotes(e.target.value)}
+                        placeholder="Ej. El PDF tiene fotos escaneadas y cuadros en imagen que no se contaron automáticamente..."
+                        className="mt-1 w-full rounded-lg border border-[#767676] p-2.5 text-xs"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* ==============================================================
+                ETAPA 2: DEFINICIÓN DE RUTA Y ANÁLISIS HUMANO ANTE DISCREPANCIA
+               ============================================================== */}
+            <div className="rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-7">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F6] pb-4">
+                <div>
+                  <span className="font-mono text-xs font-bold uppercase tracking-widest text-[#E93416]">
+                    ETAPA 02 · RUTA EDITORIAL Y VALIDACIÓN
+                  </span>
+                  <h3 className="font-editorial mt-0.5 text-xl font-bold text-[#07517A]">
+                    2. Ruta de Pre-requisitos y Datos del Proyecto
+                  </h3>
+                </div>
+                <span
+                  className={`rounded-full px-3 py-1 text-xs font-bold ${
+                    specsAgreement === 'agree'
+                      ? 'bg-[#E8F2ED] text-[#1E634B]'
+                      : specsAgreement === 'disagree'
+                      ? 'bg-purple-100 text-purple-800'
+                      : 'bg-slate-100 text-slate-600'
+                  }`}
+                >
+                  {specsAgreement === 'agree'
+                    ? '✓ Ruta lista para Etapa 3'
+                    : specsAgreement === 'disagree'
+                    ? 'En análisis humano (pending_human_review)'
+                    : 'Pendiente confirmación Etapa 1'}
+                </span>
+              </div>
+
+              {/* Escalera calculada dinámicamente */}
+              <div className="mt-4 rounded-xl border border-[#DCE4E4] bg-[#F8FAFC] p-4">
+                <p className="text-xs font-bold uppercase tracking-wider text-[#526C7A]">
+                  Ruta calculada desde Etapa 1 ({breakdown.conditionObj.badge}):
+                </p>
+                <ol className="mt-2 flex flex-wrap items-center gap-2 text-xs font-bold text-[#07517A]">
+                  {breakdown.conditionObj.prerequisiteSteps.map((step, i) => (
+                    <li
+                      key={step}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#07517A]/20 bg-white px-2.5 py-1"
+                    >
+                      <span className="text-[#E93416]">{i + 1}.</span> {step}
+                    </li>
+                  ))}
+                  <li className="inline-flex items-center gap-1 rounded-lg bg-[#07517A] px-2.5 py-1 text-white">
+                    → Etapas 4 a 11 hasta Imprenta & ISBN
+                  </li>
+                </ol>
+              </div>
+
+              {/* Mensaje amable y bloqueo de avance automático si specs_match === false */}
+              {specsAgreement === 'disagree' && (
+                <div
+                  role="status"
+                  className="mt-5 rounded-2xl border-2 border-purple-300 bg-purple-50 p-5"
+                >
+                  <div className="flex items-start gap-3">
+                    <UserCheck
+                      className="mt-0.5 h-6 w-6 shrink-0 text-purple-700"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <h4 className="font-editorial text-lg font-bold text-purple-950">
+                        En análisis por el equipo humano de gmDEI
+                      </h4>
+                      <p className="mt-1 text-xs leading-relaxed text-purple-900 sm:text-sm">
+                        Hemos pausado el avance automático a la cotización y firma para proteger tu
+                        presupuesto y la calidad de tu libro. Un editor de <strong>gmDEI</strong>{' '}
+                        revisará personalmente la diferencia entre lo detectado automáticamente y tus
+                        especificaciones reales, ajustará la ruta exacta y aprobará tu paso a la
+                        Etapa 3.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Datos del Autor + Canal Único Obligatorio */}
+              <div className="mt-5 space-y-5">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <label htmlFor="bookTitle" className="block text-xs font-bold text-[#193847]">
+                      Título del libro *
+                    </label>
+                    <input
+                      id="bookTitle"
+                      name="bookTitle"
+                      type="text"
+                      required
+                      value={bookTitle}
+                      onChange={(e) => setBookTitle(e.target.value)}
+                      placeholder="Ej. El jardín de las voces"
+                      className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="clientName" className="block text-xs font-bold text-[#193847]">
+                      Nombre completo del Autor *
+                    </label>
+                    <input
+                      id="clientName"
+                      name="clientName"
+                      type="text"
+                      autoComplete="name"
+                      required
+                      value={clientName}
+                      onChange={(e) => setClientName(e.target.value)}
+                      placeholder="Ej. Camila Mendoza"
+                      className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="clientEmail" className="block text-xs font-bold text-[#193847]">
+                      Correo electrónico (Usuario /mi-proyecto) *
+                    </label>
+                    <input
+                      id="clientEmail"
+                      name="clientEmail"
+                      type="email"
+                      autoComplete="email"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      required
+                      value={clientEmail}
+                      onChange={(e) => setClientEmail(e.target.value)}
+                      placeholder="autor@correo.com"
+                      className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="clientPhone" className="block text-xs font-bold text-[#193847]">
+                      Teléfono / WhatsApp *
+                    </label>
+                    <input
+                      id="clientPhone"
+                      name="clientPhone"
+                      type="tel"
+                      autoComplete="tel"
+                      required
+                      value={clientPhone}
+                      onChange={(e) => setClientPhone(e.target.value)}
+                      placeholder="59171234567"
+                      className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="bookSize" className="block text-xs font-bold text-[#193847]">
+                      Formato del Libro
+                    </label>
+                    <select
+                      id="bookSize"
+                      name="bookSize"
+                      value={bookSize}
+                      onChange={(e) => setBookSize(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm"
+                    >
+                      <option value="14 x 21 cm (Novela / Ensayo)">14 × 21 cm (Novela / Ensayo)</option>
+                      <option value="15 x 21 cm (Estándar Editorial)">15 × 21 cm (Estándar Editorial)</option>
+                      <option value="17 x 24 cm (Académico / Técnico)">17 × 24 cm (Académico / Técnico)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* Selector de Canal Único Bloqueado */}
+                <fieldset>
+                  <legend className="mb-2 text-xs font-bold uppercase tracking-wider text-[#E93416]">
+                    Canal Único Obligatorio de Correcciones (al elegir uno, el otro queda bloqueado):
+                  </legend>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <label
+                      htmlFor="channel-whatsapp"
+                      className={`flex cursor-pointer flex-col justify-between rounded-xl border-2 p-4 transition ${
+                        correctionChannel === 'whatsapp'
+                          ? 'border-[#28765A] bg-[#E8F2ED]'
+                          : correctionChannel === 'email'
+                          ? 'border-[#DCE4E4] bg-slate-100 opacity-60'
+                          : 'border-[#DCE4E4] hover:border-[#07517A]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-2 text-sm font-bold text-[#07517A]">
+                          <MessageCircle className="h-4 w-4 text-[#28765A]" aria-hidden="true" />
+                          WhatsApp Exclusivo
+                        </span>
+                        <input
+                          id="channel-whatsapp"
+                          type="radio"
+                          name="correctionChannel"
+                          checked={correctionChannel === 'whatsapp'}
+                          onChange={() => setCorrectionChannel('whatsapp')}
+                          className="h-4 w-4 accent-[#28765A]"
+                        />
+                      </div>
+                      {correctionChannel === 'email' && (
+                        <span className="mt-2 inline-flex w-fit items-center gap-1 rounded bg-[#193847] px-2 py-0.5 text-[10px] font-bold text-white">
+                          <Lock className="h-3 w-3" aria-hidden="true" /> BLOQUEADO
+                        </span>
+                      )}
+                    </label>
+
+                    <label
+                      htmlFor="channel-email"
+                      className={`flex cursor-pointer flex-col justify-between rounded-xl border-2 p-4 transition ${
+                        correctionChannel === 'email'
+                          ? 'border-[#07517A] bg-[#F0F6FA]'
+                          : correctionChannel === 'whatsapp'
+                          ? 'border-[#DCE4E4] bg-slate-100 opacity-60'
+                          : 'border-[#DCE4E4] hover:border-[#07517A]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-2 text-sm font-bold text-[#07517A]">
+                          <Mail className="h-4 w-4 text-[#07517A]" aria-hidden="true" />
+                          Email Exclusivo
+                        </span>
+                        <input
+                          id="channel-email"
+                          type="radio"
+                          name="correctionChannel"
+                          checked={correctionChannel === 'email'}
+                          onChange={() => setCorrectionChannel('email')}
+                          className="h-4 w-4 accent-[#07517A]"
+                        />
+                      </div>
+                      {correctionChannel === 'whatsapp' && (
+                        <span className="mt-2 inline-flex w-fit items-center gap-1 rounded bg-[#193847] px-2 py-0.5 text-[10px] font-bold text-white">
+                          <Lock className="h-3 w-3" aria-hidden="true" /> BLOQUEADO
+                        </span>
+                      )}
+                    </label>
+                  </div>
+                </fieldset>
+              </div>
+            </div>
+
+            {/* ==============================================================
+                ETAPA 3: FIRMA ELECTRÓNICA + PAGO ESTRICTO 50 % + FOTO TRANSFERENCIA
+                (Solo desbloqueada si Etapa 1 y Etapa 2 concuerdan)
+               ============================================================== */}
+            {specsAgreement === 'agree' ? (
+              <div className="rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-7 space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F6] pb-4">
+                  <div>
+                    <span className="font-mono text-xs font-bold uppercase tracking-widest text-[#E93416]">
+                      ETAPA 03 · CONTRATO PDF + DEPÓSITO ESTRICTO DEL 50 %
+                    </span>
+                    <h3 className="font-editorial mt-0.5 text-xl font-bold text-[#07517A]">
+                      3. Firma Electrónica y Confirmación de Transferencia
+                    </h3>
+                  </div>
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-bold ${
+                      signatureStampedUrl
+                        ? 'bg-[#E8F2ED] text-[#1E634B]'
+                        : 'bg-[#FFF5F2] text-[#E93416]'
+                    }`}
+                  >
+                    {signatureStampedUrl ? '✓ PDF Firmado' : 'Pendiente de firma'}
+                  </span>
+                </div>
+
+                {/* Bloque Firma Electrónica */}
+                <div>
+                  <div className="flex items-center justify-between text-xs font-bold text-[#07517A]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <PenTool className="h-4 w-4 text-[#E93416]" aria-hidden="true" />
+                      Traza tu firma electrónica para estamparla en la cotización PDF:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={clearSignature}
+                      className="inline-flex items-center gap-1 text-[#E93416] hover:underline"
+                    >
+                      <Eraser className="h-3.5 w-3.5" aria-hidden="true" /> Limpiar
+                    </button>
+                  </div>
+
+                  <div className="mt-2 overflow-hidden rounded-xl border-2 border-[#07517A] bg-white">
+                    <canvas
+                      ref={canvasRef}
+                      width={600}
+                      height={150}
+                      onMouseDown={startDrawing}
+                      onMouseMove={draw}
+                      onMouseUp={stopDrawing}
+                      onMouseLeave={stopDrawing}
+                      onTouchStart={startDrawing}
+                      onTouchMove={draw}
+                      onTouchEnd={stopDrawing}
+                      className="h-36 w-full cursor-crosshair touch-none bg-white"
+                    />
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateAndStampPdf(true)}
+                      disabled={isGeneratingPdf}
+                      className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#07517A]/90 disabled:opacity-50 sm:text-sm"
+                    >
+                      <FileCheck className="h-4 w-4" aria-hidden="true" />
+                      {isGeneratingPdf
+                        ? 'Estampando firma en PDF...'
+                        : 'Estampar Firma en Cotización PDF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateAndStampPdf(false)}
+                      disabled={isGeneratingPdf}
+                      className="min-h-[46px] rounded-xl border border-[#07517A] px-4 py-2.5 text-xs font-bold text-[#07517A] hover:bg-[#F7F4EE]"
+                    >
+                      Ver borrador PDF
+                    </button>
+                  </div>
+                </div>
+
+                {/* FORMULARIO OBLIGATORIO DE CONFIRMACIÓN DE PAGO ESTRICTO 50 % + COMPROBANTE */}
+                <form
+                  onSubmit={handleSubmitStrict50Payment}
+                  aria-label="Confirmación obligatoria de pago 50 %"
+                  className="space-y-4 rounded-2xl border-2 border-[#E93416]/35 bg-[#FFFBF9] p-5"
+                >
+                  <div>
+                    <span className="font-mono text-[11px] font-bold uppercase tracking-widest text-[#E93416]">
+                      FORMULARIO OBLIGATORIO DE PAGO INICIAL (50 % EXACTO)
+                    </span>
+                    <h4 className="font-editorial mt-1 text-lg font-bold text-[#07517A]">
+                      Registra tu transferencia estricta del 50 % (USD {breakdown.deposit50.toFixed(2)})
+                    </h4>
+                    <p className="mt-0.5 text-xs text-[#526C7A]">
+                      Una vez enviado el comprobante, se guardará en tu expediente, se notificará en{' '}
+                      <code>/admin</code> para validación y podrás despacharlo directo al WhatsApp
+                      oficial de gmDEI.
+                    </p>
+                  </div>
+
+                  {/* 1 y 2. Confirmación de datos del autor y título */}
+                  <div className="grid grid-cols-1 gap-3 rounded-xl border border-[#DCE4E4] bg-white p-3.5 text-xs sm:grid-cols-2">
+                    <div>
+                      <span className="font-bold text-[#526C7A]">Autor:</span>{' '}
+                      <strong className="text-[#07517A]">{clientName || 'Completa en Etapa 2'}</strong>
+                    </div>
+                    <div>
+                      <span className="font-bold text-[#526C7A]">Teléfono / Correo:</span>{' '}
+                      <strong className="text-[#07517A]">
+                        {clientPhone || '—'} · {clientEmail || '—'}
+                      </strong>
+                    </div>
+                    <div className="sm:col-span-2">
+                      <span className="font-bold text-[#526C7A]">Título del libro:</span>{' '}
+                      <strong className="text-[#07517A]">{bookTitle || 'Completa en Etapa 2'}</strong>
+                    </div>
+                  </div>
+
+                  {/* 3. Validación estricta del 50 % */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="reportedDepositAmount"
+                        className="block text-xs font-bold text-[#07517A]"
+                      >
+                        Monto exacto transferido (50 % requerido: USD {breakdown.deposit50.toFixed(2)}) *
+                      </label>
+                      <input
+                        id="reportedDepositAmount"
+                        name="reportedDepositAmount"
+                        type="text"
+                        inputMode="decimal"
+                        required
+                        value={reportedDepositAmount}
+                        onChange={(e) => setReportedDepositAmount(e.target.value)}
+                        placeholder={breakdown.deposit50.toFixed(2)}
+                        aria-invalid={
+                          reportedDepositAmount.trim() !== '' && !isStrict50AmountValid
+                        }
+                        className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#07517A]"
+                      />
+                      {reportedDepositAmount.trim() !== '' && !isStrict50AmountValid && (
+                        <p className="mt-1 text-[11px] font-bold text-[#C82A10]">
+                          Debe coincidir exactamente con USD {breakdown.deposit50.toFixed(2)} (50 %).
+                        </p>
+                      )}
+                    </div>
+
+                    {/* 4. Carga de foto/comprobante */}
+                    <div>
+                      <label
+                        htmlFor="transferProofInput"
+                        className="block text-xs font-bold text-[#07517A]"
+                      >
+                        Foto o comprobante de transferencia bancaria *
+                      </label>
+                      <div className="mt-1 flex items-center gap-2">
+                        <input
+                          id="transferProofInput"
+                          name="transferProofInput"
+                          type="file"
+                          accept="image/*,.pdf"
+                          required
+                          onChange={handleTransferProofChange}
+                          className="w-full text-xs text-[#526C7A] file:mr-2 file:rounded-lg file:border-0 file:bg-[#E93416] file:px-3 file:py-2 file:text-xs file:font-bold file:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {transferProofPreview && transferProofFile && (
+                    <div className="flex items-center gap-3 rounded-xl border border-[#28765A]/30 bg-[#E8F2ED] p-3">
+                      {transferProofFile.type.startsWith('image/') ? (
+                        <img
+                          src={transferProofPreview}
+                          alt="Vista previa del comprobante de transferencia"
+                          className="h-14 w-14 rounded-lg border border-white object-cover shadow-xs"
+                        />
+                      ) : (
+                        <Upload className="h-6 w-6 text-[#1E634B]" aria-hidden="true" />
+                      )}
+                      <div className="text-xs">
+                        <p className="font-bold text-[#1E634B]">Comprobante listo para enviar</p>
+                        <p className="text-[#425B69]">{transferProofFile.name}</p>
+                      </div>
+                    </div>
+                  )}
+
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-xl border border-[#DCE4E4] bg-white p-3 text-xs font-semibold text-[#193847]">
+                    <input
+                      type="checkbox"
+                      checked={strict50Confirmed}
+                      onChange={(e) => setStrict50Confirmed(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#E93416]"
+                    />
+                    <span>
+                      Confirmo explícitamente haber depositado el <strong>50 % estricto</strong> de la
+                      cotización (<strong>USD {breakdown.deposit50.toFixed(2)}</strong>) y entiendo que
+                      el portal de producción quedará activo en cuanto el equipo de gmDEI valide la
+                      transferencia.
+                    </span>
+                  </label>
+
+                  <div>
+                    <label
+                      htmlFor="clientPassword"
+                      className="block text-xs font-bold uppercase tracking-wider text-[#07517A]"
+                    >
+                      Contraseña para tu cuenta en /mi-proyecto
+                    </label>
+                    <input
+                      id="clientPassword"
+                      name="clientPassword"
+                      type="text"
+                      autoComplete="new-password"
+                      required
+                      minLength={6}
+                      value={clientPassword}
+                      onChange={(e) => setClientPassword(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-[#767676] bg-white px-3.5 py-2 font-mono text-sm font-bold"
+                    />
+                  </div>
+
+                  {formError && (
+                    <div
+                      role="alert"
+                      className="flex items-start gap-2 rounded-xl border border-[#E93416] bg-[#FFF5F2] p-3.5 text-xs font-bold text-[#A23A1F]"
+                    >
+                      <AlertCircle className="h-4 w-4 shrink-0 text-[#E93416]" aria-hidden="true" />
+                      <span>{formError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting || !signatureStampedUrl}
+                    className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#E93416] px-6 py-3.5 text-sm font-bold text-white shadow-md transition hover:bg-[#c82a10] disabled:opacity-45"
+                  >
+                    <MessageCircle className="h-5 w-5" aria-hidden="true" />
+                    {isSubmitting
+                      ? 'Registrando comprobante y expediente...'
+                      : !signatureStampedUrl
+                      ? 'Estampa tu firma en el PDF arriba para habilitar el envío'
+                      : `Enviar Comprobante 50 % (USD ${breakdown.deposit50.toFixed(
+                          2
+                        )}) a gmDEI →`}
+                  </button>
+                </form>
+              </div>
+            ) : specsAgreement === 'disagree' ? (
+              /* BLOQUE DE ENVÍO A ANÁLISIS HUMANO (ETAPA 3 BLOQUEADA) */
+              <form
+                onSubmit={handleSendToHumanReview}
+                className="rounded-2xl border-2 border-purple-300 bg-white p-6 shadow-xs space-y-4"
+              >
+                <div className="flex items-center gap-2 text-purple-800">
+                  <Lock className="h-5 w-5" aria-hidden="true" />
+                  <h3 className="font-editorial text-lg font-bold">
+                    Etapa 3 (Cotización y Pago) pausada hasta revisión humana
+                  </h3>
+                </div>
+                <p className="text-xs leading-relaxed text-[#425B69] sm:text-sm">
+                  Crea tu expediente ahora y nuestro equipo en <code>/admin</code> revisará la
+                  discrepancia entre lo detectado automáticamente y tus datos reales para liberarte
+                  la cotización exacta.
+                </p>
+
+                <div>
+                  <label
+                    htmlFor="humanReviewPassword"
+                    className="block text-xs font-bold uppercase tracking-wider text-[#07517A]"
+                  >
+                    Contraseña para consultar tu estado en /mi-proyecto
+                  </label>
+                  <input
+                    id="humanReviewPassword"
+                    type="text"
+                    required
+                    minLength={6}
+                    value={clientPassword}
+                    onChange={(e) => setClientPassword(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-[#767676] bg-white px-3.5 py-2 font-mono text-sm font-bold"
+                  />
+                </div>
+
+                {formError && (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-xl border border-[#E93416] bg-[#FFF5F2] p-3.5 text-xs font-bold text-[#A23A1F]"
+                  >
+                    <AlertCircle className="h-4 w-4 shrink-0 text-[#E93416]" aria-hidden="true" />
+                    <span>{formError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isSubmitting}
+                  className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-purple-700 px-6 py-3.5 text-sm font-bold text-white shadow-md transition hover:bg-purple-800 disabled:opacity-50"
+                >
+                  <ShieldCheck className="h-5 w-5" aria-hidden="true" />
+                  {isSubmitting
+                    ? 'Enviando a análisis humano...'
+                    : 'Enviar archivo a revisión del equipo humano de gmDEI →'}
+                </button>
+              </form>
+            ) : (
+              <div className="rounded-2xl border border-dashed border-[#07517A]/35 bg-white/80 p-6 text-center">
+                <Lock className="mx-auto h-6 w-6 text-[#07517A]" aria-hidden="true" />
+                <p className="mt-2 text-sm font-bold text-[#07517A]">
+                  Confirma el diagnóstico en la Etapa 1 para desbloquear tu ruta y cotización PDF
+                </p>
+                <p className="mt-1 text-xs text-[#526C7A]">
+                  Si los datos coinciden pasarás a firma y depósito del 50 %; si hay diferencias,
+                  activaremos revisión humana para proteger tu obra.
+                </p>
+              </div>
+            )}
+          </div>
+
+          {/* COLUMNA DERECHA STICKY (5 cols): Resumen en vivo + Vista previa PDF */}
+          <aside className="lg:sticky lg:top-24 lg:col-span-5">
+            <div className="space-y-5 rounded-3xl border border-[#DCE4E4] bg-white p-6 shadow-xl sm:p-7">
+              <div className="flex items-center justify-between border-b border-[#EEF2F6] pb-4">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-widest text-[#E93416]">
+                    COTIZACIÓN TRANSPARENTE EN TIEMPO REAL
+                  </span>
+                  <h3 className="font-editorial text-2xl font-bold text-[#07517A]">
+                    Resumen gmDEI
+                  </h3>
+                </div>
+                <span className="rounded-lg bg-[#F7F4EE] px-2.5 py-1 font-mono text-xs font-bold text-[#07517A]">
+                  {projectCode}
+                </span>
+              </div>
+
+              <div className="space-y-2.5 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-[#526C7A]">
+                    Diagramación ({activeSpecs.pages} págs × USD {pricing.base_rate_per_page.toFixed(2)})
+                  </span>
+                  <span className="font-bold">USD {breakdown.pagesCost.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#526C7A]">
+                    Condición de entrada ({breakdown.conditionObj.badge})
+                  </span>
+                  <span className="font-bold">USD {breakdown.conditionSurcharge.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#526C7A]">Tratamiento de imágenes / tablas</span>
+                  <span className="font-bold">
+                    USD{' '}
+                    {(
+                      breakdown.imageEditCost +
+                      breakdown.imageInsertCost +
+                      breakdown.tableCost
+                    ).toFixed(2)}
+                  </span>
+                </div>
+
+                <div className="border-t border-[#DCE4E4] pt-3">
+                  <div className="flex items-baseline justify-between">
+                    <span className="font-bold text-[#07517A]">
+                      {specsAgreement === 'disagree'
+                        ? 'Estimado preliminar (sujeto a revisión)'
+                        : 'Total Proyecto Editorial'}
+                    </span>
+                    <span className="font-editorial text-3xl font-bold text-[#07517A]">
+                      USD {breakdown.totalCost.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="mt-3 flex items-center justify-between rounded-2xl bg-[#07517A] px-5 py-3.5 text-white">
+                    <span className="text-xs font-bold uppercase tracking-wider">
+                      Anticipo estricto 50 %
+                    </span>
+                    <span className="font-editorial text-2xl font-bold text-[#FFC0AE]">
+                      USD {breakdown.deposit50.toFixed(2)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Reglas protegidas 3/6/3 */}
+              <div className="rounded-2xl border border-[#DCE4E4] bg-[#F8FAFC] p-4 text-xs text-[#425B69] space-y-1.5">
+                <p className="font-bold text-[#07517A]">Garantías incluidas en tu proyecto:</p>
+                <p>• Límites claros 3 / 6 / 3 (3 rondas generales · 6 en Digitación/JPG · 3 muestras físicas).</p>
+                <p>• Canal único bloqueado para que ninguna corrección se pierda.</p>
+                <p>• Bloqueo secuencial: ninguna etapa avanza sin tu aprobación explícita.</p>
+              </div>
+
+              {pdfBlobUrl && (
+                <div className="rounded-2xl border border-[#07517A]/30 bg-[#F0F6FA] p-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-[#07517A]">
+                      {signatureStampedUrl ? '✓ PDF Oficial Firmado' : 'Vista Previa Contrato PDF'}
+                    </span>
+                    <a
+                      href={pdfBlobUrl}
+                      download={`Contrato_${projectCode}.pdf`}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#07517A] px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" /> Descargar PDF
+                    </a>
+                  </div>
+                  <iframe
+                    src={pdfBlobUrl}
+                    title="Vista previa del Contrato Editorial PDF"
+                    className="mt-3 h-48 w-full rounded-xl border border-[#DCE4E4] bg-white"
                   />
                 </div>
               )}
             </div>
-          </details>
-
-          {/* ACORDEÓN 3: Datos del Autor + Canal Único Obligatorio (WhatsApp o Email) */}
-          <details
-            open
-            className="editorial-disclosure rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs"
-          >
-            <summary className="text-lg font-bold text-[#07517A]">
-              <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-                <span>3. Datos de la Obra y Canal Único de Correcciones</span>
-                <span className="rounded-full bg-[#F7F4EE] px-3 py-1 text-xs font-bold text-[#07517A]">
-                  {correctionChannel
-                    ? `Canal: ${correctionChannel.toUpperCase()}`
-                    : 'Selecciona canal único'}
-                </span>
-              </div>
-            </summary>
-
-            <div className="mt-6 border-t border-[#DCE4E4] pt-5 space-y-5">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="sm:col-span-2">
-                  <label htmlFor="bookTitle" className="block text-xs font-bold text-[#193847]">
-                    Título del libro *
-                  </label>
-                  <input
-                    id="bookTitle"
-                    type="text"
-                    required
-                    value={bookTitle}
-                    onChange={(e) => setBookTitle(e.target.value)}
-                    placeholder="Ej. El jardín de las voces"
-                    className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="clientName" className="block text-xs font-bold text-[#193847]">
-                    Nombre del Autor / Cliente *
-                  </label>
-                  <input
-                    id="clientName"
-                    type="text"
-                    required
-                    value={clientName}
-                    onChange={(e) => setClientName(e.target.value)}
-                    placeholder="Ej. Camila Mendoza"
-                    className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="clientEmail" className="block text-xs font-bold text-[#193847]">
-                    Email (Usuario para /mi-proyecto) *
-                  </label>
-                  <input
-                    id="clientEmail"
-                    type="email"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    required
-                    value={clientEmail}
-                    onChange={(e) => setClientEmail(e.target.value)}
-                    placeholder="autor@correo.com"
-                    className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="clientPhone" className="block text-xs font-bold text-[#193847]">
-                    WhatsApp / Teléfono *
-                  </label>
-                  <input
-                    id="clientPhone"
-                    type="tel"
-                    required
-                    value={clientPhone}
-                    onChange={(e) => setClientPhone(e.target.value)}
-                    placeholder="59171234567"
-                    className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="bookSize" className="block text-xs font-bold text-[#193847]">
-                    Formato del Libro
-                  </label>
-                  <select
-                    id="bookSize"
-                    value={bookSize}
-                    onChange={(e) => setBookSize(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm"
-                  >
-                    <option value="14 x 21 cm (Novela / Ensayo)">14 × 21 cm (Novela / Ensayo)</option>
-                    <option value="15 x 21 cm (Estándar Editorial)">15 × 21 cm (Estándar Editorial)</option>
-                    <option value="17 x 24 cm (Académico / Técnico)">17 × 24 cm (Académico / Técnico)</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Selector de Canal Único Obligatorio */}
-              <fieldset className="pt-2">
-                <legend className="text-xs font-bold uppercase tracking-wider text-[#E93416] mb-2">
-                  Canal Único Obligatorio de Correcciones (al elegir uno, el otro queda bloqueado):
-                </legend>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div
-                    onClick={() => setCorrectionChannel('whatsapp')}
-                    className={`cursor-pointer rounded-xl border-2 p-4 transition ${
-                      correctionChannel === 'whatsapp'
-                        ? 'border-[#28765A] bg-[#E8F2ED]'
-                        : correctionChannel === 'email'
-                        ? 'border-[#DCE4E4] bg-gray-100 opacity-55'
-                        : 'border-[#DCE4E4] hover:border-[#07517A]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-2 text-sm font-bold text-[#07517A]">
-                        <MessageCircle className="h-4 w-4 text-[#28765A]" /> WhatsApp Exclusivo
-                      </span>
-                      <input
-                        type="radio"
-                        name="correctionChannel"
-                        checked={correctionChannel === 'whatsapp'}
-                        onChange={() => setCorrectionChannel('whatsapp')}
-                        className="h-4 w-4 accent-[#28765A]"
-                      />
-                    </div>
-                    {correctionChannel === 'email' && (
-                      <span className="mt-2 inline-flex items-center gap-1 rounded bg-[#193847] px-2 py-0.5 text-[10px] font-bold text-white">
-                        <Lock className="h-3 w-3" /> BLOQUEADO
-                      </span>
-                    )}
-                  </div>
-
-                  <div
-                    onClick={() => setCorrectionChannel('email')}
-                    className={`cursor-pointer rounded-xl border-2 p-4 transition ${
-                      correctionChannel === 'email'
-                        ? 'border-[#07517A] bg-[#F0F6FA]'
-                        : correctionChannel === 'whatsapp'
-                        ? 'border-[#DCE4E4] bg-gray-100 opacity-55'
-                        : 'border-[#DCE4E4] hover:border-[#07517A]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-2 text-sm font-bold text-[#07517A]">
-                        <Mail className="h-4 w-4 text-[#07517A]" /> Email Exclusivo
-                      </span>
-                      <input
-                        type="radio"
-                        name="correctionChannel"
-                        checked={correctionChannel === 'email'}
-                        onChange={() => setCorrectionChannel('email')}
-                        className="h-4 w-4 accent-[#07517A]"
-                      />
-                    </div>
-                    {correctionChannel === 'whatsapp' && (
-                      <span className="mt-2 inline-flex items-center gap-1 rounded bg-[#193847] px-2 py-0.5 text-[10px] font-bold text-white">
-                        <Lock className="h-3 w-3" /> BLOQUEADO
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </fieldset>
-            </div>
-          </details>
-
-          {/* ACORDEÓN 4: Firma Electrónica en Pantalla (Canvas) + Emisión de Contrato PDF */}
-          <details
-            open
-            className="editorial-disclosure rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs"
-          >
-            <summary className="text-lg font-bold text-[#07517A]">
-              <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
-                <span>4. Firma Electrónica en Pantalla y Contrato PDF</span>
-                <span
-                  className={`rounded-full px-3 py-1 text-xs font-bold ${
-                    signatureStampedUrl
-                      ? 'bg-[#E8F2ED] text-[#28765A]'
-                      : 'bg-[#FFF5F2] text-[#E93416]'
-                  }`}
-                >
-                  {signatureStampedUrl ? '✓ Contrato Firmado' : 'Pendiente de firma'}
-                </span>
-              </div>
-            </summary>
-
-            <div className="mt-6 border-t border-[#DCE4E4] pt-5">
-              <div className="flex items-center justify-between text-xs font-bold text-[#07517A]">
-                <span className="inline-flex items-center gap-1.5">
-                  <PenTool className="h-4 w-4 text-[#E93416]" /> Dibuja tu firma aquí para estamparla
-                  en el PDF:
-                </span>
-                <button
-                  type="button"
-                  onClick={clearSignature}
-                  className="inline-flex items-center gap-1 text-[#E93416] hover:underline"
-                >
-                  <Eraser className="h-3.5 w-3.5" /> Limpiar
-                </button>
-              </div>
-
-              <div className="mt-2 overflow-hidden rounded-xl border-2 border-[#07517A] bg-white">
-                <canvas
-                  ref={canvasRef}
-                  width={600}
-                  height={155}
-                  onMouseDown={startDrawing}
-                  onMouseMove={draw}
-                  onMouseUp={stopDrawing}
-                  onMouseLeave={stopDrawing}
-                  onTouchStart={startDrawing}
-                  onTouchMove={draw}
-                  onTouchEnd={stopDrawing}
-                  className="h-36 w-full cursor-crosshair touch-none bg-white"
-                />
-              </div>
-
-              <div className="mt-4 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleGenerateAndStampPdf(true)}
-                  disabled={isGeneratingPdf}
-                  className="inline-flex items-center gap-2 rounded-xl bg-[#07517A] px-5 py-3 text-xs font-bold text-white shadow-xs hover:bg-[#07517A]/90 disabled:opacity-50 sm:text-sm"
-                >
-                  <FileCheck className="h-4 w-4" />
-                  {isGeneratingPdf
-                    ? 'Estampando firma en PDF...'
-                    : 'Estampar Firma en Contrato PDF y Desbloquear Pago 50 %'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleGenerateAndStampPdf(false)}
-                  disabled={isGeneratingPdf}
-                  className="rounded-xl border border-[#07517A] px-4 py-3 text-xs font-bold text-[#07517A] hover:bg-[#F7F4EE]"
-                >
-                  Ver borrador PDF
-                </button>
-              </div>
-            </div>
-          </details>
+          </aside>
         </div>
 
-        {/* COLUMNA DERECHA STICKY (5 cols): Tarjeta Limpia de Liquidación, Contrato PDF y Pago 50 % */}
-        <div className="lg:sticky lg:top-24 lg:col-span-5">
-          <div className="rounded-3xl border border-[#DCE4E4] bg-white p-7 shadow-xl space-y-6">
-            <div className="flex items-center justify-between border-b border-[#DCE4E4] pb-4">
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-widest text-[#E93416]">
-                  RESUMEN EN TIEMPO REAL
-                </span>
-                <h3 className="font-editorial text-2xl font-bold text-[#07517A]">
-                  Tu Cotización gmDEI
-                </h3>
-              </div>
-              <span className="rounded-lg bg-[#F7F4EE] px-2.5 py-1 font-mono text-xs font-bold text-[#07517A]">
-                {projectCode}
-              </span>
-            </div>
+        {/* MODAL DE CONFIRMACIÓN (Revisión Humana o Validación de Transferencia + Envío WhatsApp gmDEI) */}
+        {resultModal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="result-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#193847]/75 p-4"
+          >
+            <div className="w-full max-w-md rounded-2xl border border-[#DCE4E4] bg-white p-7 shadow-2xl">
+              {resultModal.mode === 'human_review' ? (
+                <>
+                  <div className="flex items-center gap-2 text-purple-700">
+                    <UserCheck className="h-6 w-6" aria-hidden="true" />
+                    <span className="text-xs font-bold uppercase tracking-widest">
+                      EN ANÁLISIS POR EL EQUIPO HUMANO DE GMDEI
+                    </span>
+                  </div>
+                  <h3
+                    id="result-modal-title"
+                    className="font-editorial mt-2 text-2xl font-bold text-[#07517A]"
+                  >
+                    ¡Recibimos tus especificaciones reales!
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#425B69]">
+                    Nuestro equipo revisará personalmente la diferencia reportada antes de emitir la
+                    cotización definitiva. Puedes consultar el estado en tu portal privado:
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2 text-[#28765A]">
+                    <CheckCircle2 className="h-6 w-6" aria-hidden="true" />
+                    <span className="text-xs font-bold uppercase tracking-widest">
+                      COMPROBANTE 50 % REGISTRADO · PENDIENTE VALIDACIÓN ADMIN
+                    </span>
+                  </div>
+                  <h3
+                    id="result-modal-title"
+                    className="font-editorial mt-2 text-2xl font-bold text-[#07517A]"
+                  >
+                    ¡Comprobante guardado con éxito!
+                  </h3>
+                  <p className="mt-2 text-xs leading-relaxed text-[#425B69]">
+                    Tu comprobante del 50 % (USD {resultModal.deposit50?.toFixed(2)}) ya aparece en{' '}
+                    <code>/admin</code> para validación. Envía también el resumen directo al
+                    WhatsApp oficial de gmDEI para agilizar la activación de tu portal:
+                  </p>
+                </>
+              )}
 
-            <div className="space-y-2.5 text-sm">
-              <div className="flex justify-between">
-                <span className="text-[#526C7A]">
-                  Diagramación ({detectedPages} págs × USD {pricing.base_rate_per_page.toFixed(2)})
-                </span>
-                <span className="font-bold">USD {breakdown.pagesCost.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#526C7A]">
-                  Condición de entrada ({breakdown.conditionObj.badge})
-                </span>
-                <span className="font-bold">USD {breakdown.conditionSurcharge.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-[#526C7A]">Tratamiento de imágenes / tablas</span>
-                <span className="font-bold">
-                  USD{' '}
-                  {(
-                    breakdown.imageEditCost +
-                    breakdown.imageInsertCost +
-                    breakdown.tableCost
-                  ).toFixed(2)}
-                </span>
-              </div>
-
-              <div className="pt-3 border-t border-[#DCE4E4]">
-                <div className="flex items-baseline justify-between">
-                  <span className="font-bold text-[#07517A]">Total Proyecto Editorial</span>
-                  <span className="font-editorial text-3xl font-bold text-[#07517A]">
-                    USD {breakdown.totalCost.toFixed(2)}
-                  </span>
+              <div className="mt-4 space-y-1.5 rounded-xl bg-[#F7F4EE] p-4 font-mono text-xs">
+                <div>
+                  Código: <strong className="text-[#07517A]">{resultModal.code}</strong>
                 </div>
-                <div className="mt-3 flex items-center justify-between rounded-2xl bg-[#07517A] px-5 py-3.5 text-white">
-                  <span className="text-xs font-bold uppercase tracking-wider">
-                    Anticipo 50 % para Iniciar
-                  </span>
-                  <span className="font-editorial text-2xl font-bold text-[#FFC0AE]">
-                    USD {breakdown.deposit50.toFixed(2)}
-                  </span>
+                <div>
+                  Usuario: <strong className="text-[#07517A]">{resultModal.email}</strong>
+                </div>
+                <div>
+                  Clave: <strong className="text-[#E93416]">{resultModal.password}</strong>
                 </div>
               </div>
-            </div>
 
-            {pdfBlobUrl && (
-              <div className="rounded-2xl border border-[#07517A]/30 bg-[#F0F6FA] p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-[#07517A]">
-                    {signatureStampedUrl ? '✓ PDF Oficial Firmado' : 'Vista Previa Contrato PDF'}
-                  </span>
+              <div className="mt-5 flex flex-col gap-2.5">
+                {resultModal.whatsappUrl && (
                   <a
-                    href={pdfBlobUrl}
-                    download={`Contrato_${projectCode}.pdf`}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#07517A] px-3 py-1.5 text-xs font-bold text-white"
+                    href={resultModal.whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#28765A] py-3 text-sm font-bold text-white transition hover:bg-[#1e634b]"
                   >
-                    <Download className="h-3.5 w-3.5" /> Descargar PDF
+                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                    Enviar comprobante por WhatsApp a gmDEI →
                   </a>
-                </div>
-                <iframe
-                  src={pdfBlobUrl}
-                  title="Contrato Editorial PDF"
-                  className="mt-3 h-48 w-full rounded-xl border border-[#DCE4E4] bg-white"
-                />
-              </div>
-            )}
+                )}
 
-            <div>
-              <label
-                htmlFor="clientPassword"
-                className="block text-xs font-bold uppercase tracking-wider text-[#07517A]"
-              >
-                Contraseña para tu nuevo usuario en /mi-proyecto
-              </label>
-              <input
-                id="clientPassword"
-                type="text"
-                required
-                minLength={6}
-                value={clientPassword}
-                onChange={(e) => setClientPassword(e.target.value)}
-                className="mt-1.5 w-full rounded-xl border border-[#767676] bg-white px-3.5 py-2 font-mono text-sm font-bold"
-              />
+                <button
+                  type="button"
+                  onClick={() => router.push('/mi-proyecto')}
+                  className="min-h-[46px] w-full rounded-xl bg-[#07517A] py-3 text-sm font-bold text-white transition hover:bg-[#07517A]/90"
+                >
+                  Ir a /mi-proyecto →
+                </button>
+              </div>
             </div>
-
-            {formError && (
-              <div
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-[#E93416] bg-[#FFF5F2] p-3.5 text-xs font-bold text-[#A23A1F]"
-              >
-                <AlertCircle className="h-4 w-4 shrink-0 text-[#E93416]" />
-                <span>{formError}</span>
-              </div>
-            )}
-
-            {!signatureStampedUrl ? (
-              <div className="rounded-2xl border border-dashed border-[#E93416] bg-[#FFF8F6] p-4 text-center">
-                <Lock className="mx-auto h-5 w-5 text-[#E93416]" />
-                <p className="mt-1 text-xs font-bold text-[#A23A1F]">
-                  Link de pago del 50 % bloqueado hasta firmar el PDF en el bloque 4
-                </p>
-              </div>
-            ) : (
-              <button
-                type="submit"
-                disabled={isProcessingPayment}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#E93416] px-6 py-4 text-base font-bold text-white shadow-lg transition hover:bg-[#d12c10] disabled:opacity-50"
-              >
-                <CreditCard className="h-5 w-5" />
-                {isProcessingPayment
-                  ? 'Activando cuenta y proyecto...'
-                  : `Pagar 50 % (USD ${breakdown.deposit50.toFixed(2)}) e Ir a /mi-proyecto →`}
-              </button>
-            )}
           </div>
-        </div>
-      </form>
-
-      {createdCredentialsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#193847]/75 p-4">
-          <div className="max-w-md w-full rounded-2xl border border-[#DCE4E4] bg-white p-7 shadow-2xl">
-            <div className="flex items-center gap-2 text-[#28765A]">
-              <CheckCircle2 className="h-6 w-6" />
-              <span className="text-xs font-bold uppercase tracking-widest">
-                CUENTA CREADA EN SUPABASE AUTH
-              </span>
-            </div>
-            <h3 className="font-editorial mt-2 text-2xl font-bold text-[#07517A]">
-              ¡Proyecto Editorial Activado!
-            </h3>
-            <div className="mt-4 space-y-1.5 rounded-xl bg-[#F7F4EE] p-4 font-mono text-xs">
-              <div>
-                Proyecto: <strong className="text-[#07517A]">{createdCredentialsModal.code}</strong>
-              </div>
-              <div>
-                Usuario: <strong className="text-[#07517A]">{createdCredentialsModal.email}</strong>
-              </div>
-              <div>
-                Clave: <strong className="text-[#E93416]">{createdCredentialsModal.password}</strong>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => router.push('/mi-proyecto')}
-              className="mt-5 w-full rounded-xl bg-[#07517A] py-3.5 text-sm font-bold text-white"
-            >
-              Entrar a /mi-proyecto →
-            </button>
-          </div>
-        </div>
-      )}
+        )}
       </div>
     </section>
   );

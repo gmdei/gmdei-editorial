@@ -7,7 +7,12 @@ import {
   EditorialProject,
   EntryConditionId,
   PricingSettings,
+  ProjectOverallStatus,
+  ProjectSpecsSnapshot,
   ProjectStageState,
+  StageAuditEventType,
+  StageAuditLog,
+  StageStatus,
 } from './editorial-data';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -23,7 +28,8 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 
 const STORAGE_KEYS = {
   PRICING: 'gmdei_pricing_settings_v1',
-  PROJECTS: 'gmdei_projects_v1',
+  PROJECTS: 'gmdei_projects_v2',
+  LEGACY_PROJECTS: 'gmdei_projects_v1',
   SESSION: 'gmdei_active_session_v1',
 };
 
@@ -35,14 +41,93 @@ export interface AuthSessionUser {
   projectCode?: string;
 }
 
+/**
+ * Validación estricta de secuencia:
+ * La Etapa N (N > 1) solo es accesible/editable si la Etapa N - 1 tiene status === 'approved'
+ * con un registro de aprobación válido.
+ */
+export function isStageUnlocked(project: EditorialProject, stageId: number): boolean {
+  if (stageId <= 1) return true;
+  const prev = project.stages.find((s) => s.id === stageId - 1);
+  if (!prev) return false;
+  return prev.status === 'approved' && Boolean(prev.approvedAt);
+}
+
+export function getBlockingPreviousStage(
+  project: EditorialProject,
+  stageId: number
+): ProjectStageState | null {
+  if (stageId <= 1) return null;
+  for (let i = 1; i < stageId; i++) {
+    const st = project.stages.find((s) => s.id === i);
+    if (!st || st.status !== 'approved' || !st.approvedAt) {
+      return st || null;
+    }
+  }
+  return null;
+}
+
+export function validateSequentialStageInvariant(stages: ProjectStageState[]): {
+  valid: boolean;
+  reason?: string;
+} {
+  const sorted = [...stages].sort((a, b) => a.id - b.id);
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const curr = sorted[i];
+    if (curr.status !== 'locked' && (prev.status !== 'approved' || !prev.approvedAt)) {
+      return {
+        valid: false,
+        reason: `Bloqueo secuencial: no se puede abrir o avanzar a la Etapa ${curr.id} mientras la Etapa ${prev.id} no esté aprobada.`,
+      };
+    }
+  }
+  return { valid: true };
+}
+
+/**
+ * Crea un registro de auditoría estandarizado para stage_audit_logs
+ */
+export function createAuditLogEntry(params: {
+  stageNumber: number;
+  actorRole: 'admin' | 'client' | 'system';
+  actorName: string;
+  eventType: StageAuditEventType;
+  notes: string;
+  evidenceUrl?: string;
+  metadata?: Record<string, unknown>;
+}): StageAuditLog {
+  return {
+    id: `audit-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    stageNumber: params.stageNumber,
+    actorRole: params.actorRole,
+    actorName: params.actorName,
+    eventType: params.eventType,
+    notes: params.notes,
+    evidenceUrl: params.evidenceUrl || '',
+    metadata: params.metadata || {},
+    createdAt: new Date().toISOString(),
+  };
+}
+
 export function buildInitialStagesState(
   entryCondition: EntryConditionId,
-  customPrices?: Record<number, number>
+  options?: {
+    customPrices?: Record<number, number>;
+    specsMatch?: boolean;
+    paymentValidated?: boolean;
+    paymentSubmitted?: boolean;
+  }
 ): ProjectStageState[] {
   const condObj =
     ENTRY_CONDITIONS_LADDER.find((c) => c.id === entryCondition) || ENTRY_CONDITIONS_LADDER[0];
+  const nowIso = new Date().toISOString();
+  const specsMatch = options?.specsMatch ?? true;
+  const paymentValidated = options?.paymentValidated ?? false;
+  const paymentSubmitted = options?.paymentSubmitted ?? false;
+  const customPrices = options?.customPrices;
 
-  return EDITORIAL_STAGES_11.map((st, idx) => {
+  return EDITORIAL_STAGES_11.map((st) => {
     const maxRounds =
       st.id === 3
         ? condObj.isJpgOrDigitacion
@@ -50,24 +135,189 @@ export function buildInitialStagesState(
           : 3
         : st.maxRoundsDefault;
 
+    let status: StageStatus = 'locked';
+    let approvedAt: string | undefined = undefined;
+    let approvedBy: string | undefined = undefined;
+
+    if (!specsMatch) {
+      // Discrepancia en Etapa 1 -> Etapa 1 aprobada con declaración registrada, Etapa 2 en análisis humano, 3..11 bloqueadas
+      if (st.id === 1) {
+        status = 'approved';
+        approvedAt = nowIso;
+        approvedBy = 'Declaración registrada por cliente';
+      } else if (st.id === 2) {
+        status = 'pending_human_review';
+      } else {
+        status = 'locked';
+      }
+    } else if (paymentValidated) {
+      // Etapas 1, 2 y 3 aprobadas -> Etapa 4 lista para producción
+      if (st.id <= 3) {
+        status = 'approved';
+        approvedAt = nowIso;
+        approvedBy = st.id === 3 ? 'Validación de pago 50 % por Admin' : 'Confirmación automática';
+      } else if (st.id === 4) {
+        status = 'in_progress';
+      } else {
+        status = 'locked';
+      }
+    } else if (paymentSubmitted) {
+      // Comprobante 50 % enviado, pendiente de validación por Admin en Etapa 3 -> Etapa 4+ bloqueadas
+      if (st.id <= 2) {
+        status = 'approved';
+        approvedAt = nowIso;
+        approvedBy = 'Confirmación de diagnóstico y ruta';
+      } else if (st.id === 3) {
+        status = 'pending_human_review';
+      } else {
+        status = 'locked';
+      }
+    } else {
+      // Flujo estándar tras Etapa 1+2 coincidentes: Etapa 3 lista para cotización/pago
+      if (st.id <= 2) {
+        status = 'approved';
+        approvedAt = nowIso;
+        approvedBy = 'Confirmación de diagnóstico y ruta';
+      } else if (st.id === 3) {
+        status = 'in_progress';
+      } else {
+        status = 'locked';
+      }
+    }
+
     return {
       id: st.id,
       title: st.title,
-      status: idx < 2 ? 'completed' : idx === 2 ? 'current' : 'locked',
+      status,
       roundsUsed: 0,
       maxRounds,
       customPrice:
         customPrices && typeof customPrices[st.id] === 'number'
           ? customPrices[st.id]
           : st.defaultStagePrice,
-      approvedAt: idx < 2 ? new Date().toISOString() : undefined,
+      approvedAt,
+      approvedBy,
     };
   });
 }
 
-function getDemoSeedProject(): EditorialProject {
-  const entryCondition: EntryConditionId = 'jpg_numbered';
+function normalizeLegacyStageStatus(rawStatus: string): StageStatus {
+  if (rawStatus === 'completed' || rawStatus === 'approved') return 'approved';
+  if (rawStatus === 'current' || rawStatus === 'in_progress') return 'in_progress';
+  if (
+    rawStatus === 'pending_client_approval' ||
+    rawStatus === 'changes_requested' ||
+    rawStatus === 'pending_human_review' ||
+    rawStatus === 'locked'
+  ) {
+    return rawStatus;
+  }
+  return 'locked';
+}
+
+function normalizeProject(raw: EditorialProject): EditorialProject {
+  const defaultSpecs: ProjectSpecsSnapshot = {
+    entryCondition: raw.entryCondition || 'word_ready',
+    pages: raw.detectedPages || 120,
+    images: raw.detectedImages || 0,
+    wantsImageEditing: Boolean(raw.wantsImageEditing),
+    imagesToAdd: raw.imagesToAdd || 0,
+    tables: raw.detectedTables || 0,
+    tableSpecifications: raw.tableSpecifications || '',
+    bookSize: raw.bookSize || '15 x 21 cm (Estándar Editorial)',
+  };
+
+  const normalizedStages: ProjectStageState[] = EDITORIAL_STAGES_11.map((def) => {
+    const existing = Array.isArray(raw.stages)
+      ? raw.stages.find((s) => s.id === def.id)
+      : undefined;
+    const status = existing ? normalizeLegacyStageStatus(existing.status as string) : 'locked';
+    return {
+      id: def.id,
+      title: def.title,
+      status,
+      roundsUsed: existing?.roundsUsed ?? 0,
+      maxRounds: existing?.maxRounds ?? def.maxRoundsDefault,
+      customPrice:
+        typeof existing?.customPrice === 'number' ? existing.customPrice : def.defaultStagePrice,
+      approvedAt:
+        status === 'approved'
+          ? existing?.approvedAt || raw.createdAt || new Date().toISOString()
+          : existing?.approvedAt,
+      approvedBy: existing?.approvedBy,
+      lastRoundCode: existing?.lastRoundCode,
+      deliverableUrl: existing?.deliverableUrl,
+      deliverableName: existing?.deliverableName,
+      deliverableNote: existing?.deliverableNote,
+      lastAdminSentAt: existing?.lastAdminSentAt,
+      clientFeedbackSummary: existing?.clientFeedbackSummary,
+    };
+  });
+
+  // Garantizar invariante secuencial al normalizar
+  for (let i = 1; i < normalizedStages.length; i++) {
+    if (normalizedStages[i - 1].status !== 'approved' && normalizedStages[i].status !== 'locked') {
+      normalizedStages[i] = { ...normalizedStages[i], status: 'locked' };
+    }
+  }
+
+  const highestActive =
+    normalizedStages.find((s) => s.status !== 'approved' && s.status !== 'locked')?.id ||
+    (normalizedStages.every((s) => s.status === 'approved') ? 11 : 1);
+
   return {
+    ...raw,
+    detectedSpecs: raw.detectedSpecs || defaultSpecs,
+    clientSpecs: raw.clientSpecs || defaultSpecs,
+    specsMatch: typeof raw.specsMatch === 'boolean' ? raw.specsMatch : true,
+    projectStatus: raw.projectStatus || 'active',
+    paymentValidated:
+      typeof raw.paymentValidated === 'boolean' ? raw.paymentValidated : Boolean(raw.depositPaid),
+    stage4Corrections: Array.isArray(raw.stage4Corrections) ? raw.stage4Corrections : [],
+    stages: normalizedStages,
+    addendums: Array.isArray(raw.addendums) ? raw.addendums : [],
+    logs: Array.isArray(raw.logs) ? raw.logs : [],
+    auditLogs: Array.isArray(raw.auditLogs) ? raw.auditLogs : [],
+    currentStage: highestActive,
+  };
+}
+
+function getDemoSeedProjects(): EditorialProject[] {
+  const nowIso = new Date().toISOString();
+
+  // Proyecto Demo 1: Camila Mendoza (en Etapa 4 con archivo enviado por Admin para probar Aprobar / Correcciones geolocalizadas y Etapa 5)
+  const entry1: EntryConditionId = 'jpg_numbered';
+  const specs1: ProjectSpecsSnapshot = {
+    fileName: 'El_jardin_de_las_voces.docx',
+    fileType: 'docx',
+    entryCondition: entry1,
+    pages: 168,
+    images: 8,
+    wantsImageEditing: true,
+    imagesToAdd: 0,
+    tables: 3,
+    tableSpecifications: '3 cuadros genealógicos e históricos en capítulos II y IV a una tinta.',
+    bookSize: '15 x 21 cm (Estándar Editorial)',
+  };
+
+  const stages1 = buildInitialStagesState(entry1, {
+    specsMatch: true,
+    paymentValidated: true,
+  }).map((st) =>
+    st.id === 4
+      ? {
+          ...st,
+          status: 'pending_client_approval' as StageStatus,
+          deliverableName: 'Etapa04_El_Jardin_de_las_Voces_v1.pdf',
+          deliverableUrl: '/assets/muestra-libro.pdf',
+          deliverableNote:
+            'Archivo preparado con jerarquía tipográfica, 3 cuadros genealógicos y 8 imágenes retocadas listo para tu revisión.',
+          lastAdminSentAt: nowIso,
+        }
+      : st
+  );
+
+  const demo1: EditorialProject = {
     id: 'proj-demo-001',
     code: 'GMDEI-2026-1042',
     clientId: 'client-demo-001',
@@ -77,22 +327,32 @@ function getDemoSeedProject(): EditorialProject {
     clientPasswordPlain: 'GMDEI-2026!',
     bookTitle: 'El jardín de las voces (Crónicas de Ocoa)',
     bookSize: '15 x 21 cm (Estándar Editorial)',
-    entryCondition,
+    entryCondition: entry1,
     entryLevelBadge: '+2',
     detectedPages: 168,
     detectedImages: 8,
     wantsImageEditing: true,
     imagesToAdd: 0,
     detectedTables: 3,
-    tableSpecifications: '3 cuadros genealógicos e históricos en capítulos II y IV a una tinta.',
+    tableSpecifications: specs1.tableSpecifications,
+    detectedSpecs: specs1,
+    clientSpecs: specs1,
+    specsMatch: true,
+    projectStatus: 'active',
     correctionChannel: 'whatsapp',
     totalCost: 993,
     deposit50: 496.5,
     depositPaid: true,
     balancePaid: false,
+    paymentAmountReported: 496.5,
+    paymentProofName: 'comprobante-transferencia-50.jpg',
+    paymentProofUrl: '/assets/portada-1.jpg',
+    paymentSubmittedAt: nowIso,
+    paymentValidated: true,
+    paymentValidatedAt: nowIso,
     signatureDataUrl: '',
-    signedAt: new Date().toISOString(),
-    currentStage: 3,
+    signedAt: nowIso,
+    currentStage: 4,
     digitacionJpgChancesLeft: 6,
     digitacionJpgChancesMax: 6,
     generalDiagramChancesLeft: 3,
@@ -100,6 +360,9 @@ function getDemoSeedProject(): EditorialProject {
     printedSamplesLeft: 3,
     printedSamplesMax: 3,
     printedSamplesDelivered: 0,
+    stage4FileName: 'Etapa04_El_Jardin_de_las_Voces_v1.pdf',
+    stage4FileUrl: '/assets/muestra-libro.pdf',
+    stage4Corrections: [],
     coverApproved: false,
     coverPreviewUrl: '/assets/portada-1.jpg',
     flipbookUrl: 'https://gmdei.editorial/flipbook/el-jardin-de-las-voces',
@@ -107,12 +370,145 @@ function getDemoSeedProject(): EditorialProject {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '978-9917-0-4821-3',
     stage10UppercaseApproval: '',
-    stages: buildInitialStagesState(entryCondition),
+    stages: stages1,
     addendums: [],
     logs: [],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    auditLogs: [
+      createAuditLogEntry({
+        stageNumber: 1,
+        actorRole: 'client',
+        actorName: 'Camila Mendoza',
+        eventType: 'stage_approved',
+        notes: 'Diagnóstico automático confirmado al 100 % (168 págs, 8 imágenes, 3 tablas).',
+      }),
+      createAuditLogEntry({
+        stageNumber: 2,
+        actorRole: 'system',
+        actorName: 'Sistema gmDEI',
+        eventType: 'stage_approved',
+        notes: 'Ruta editorial definida sin discrepancias (+2 JPG numerados -> Word +4).',
+      }),
+      createAuditLogEntry({
+        stageNumber: 3,
+        actorRole: 'admin',
+        actorName: 'Dirección Editorial gmDEI',
+        eventType: 'payment_validated',
+        notes: 'Transferencia estricta del 50 % (USD 496.50) verificada y aprobada.',
+        evidenceUrl: '/assets/portada-1.jpg',
+      }),
+      createAuditLogEntry({
+        stageNumber: 4,
+        actorRole: 'admin',
+        actorName: 'Dirección Editorial gmDEI',
+        eventType: 'file_sent',
+        notes: 'Archivo Etapa04_El_Jardin_de_las_Voces_v1.pdf enviado al portal del cliente.',
+        evidenceUrl: '/assets/muestra-libro.pdf',
+      }),
+    ],
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
+
+  // Proyecto Demo 2: Proyecto con discrepancia en Etapa 2 para demostrar la alerta en /admin
+  const detected2: ProjectSpecsSnapshot = {
+    fileName: 'Memorias_del_Sur.pdf',
+    fileType: 'pdf',
+    entryCondition: 'pdf',
+    pages: 210,
+    images: 2,
+    wantsImageEditing: false,
+    imagesToAdd: 0,
+    tables: 1,
+    tableSpecifications: '',
+    bookSize: '14 x 21 cm (Novela / Ensayo)',
+  };
+  const client2: ProjectSpecsSnapshot = {
+    fileName: 'Memorias_del_Sur.pdf',
+    fileType: 'pdf',
+    entryCondition: 'pdf',
+    pages: 210,
+    images: 14,
+    wantsImageEditing: true,
+    imagesToAdd: 4,
+    tables: 6,
+    tableSpecifications: '6 cuadros históricos escaneados como imagen dentro del PDF.',
+    bookSize: '14 x 21 cm (Novela / Ensayo)',
+    clientNotes:
+      'El PDF contiene 6 tablas y 14 fotografías históricas escaneadas que el detector no contó como nodos nativos.',
+  };
+
+  const demo2: EditorialProject = {
+    id: 'proj-demo-002',
+    code: 'GMDEI-2026-2095',
+    clientId: 'client-demo-002',
+    clientName: 'Roberto Salvatierra',
+    clientEmail: 'roberto@ejemplo.bo',
+    clientPhone: '59172223344',
+    clientPasswordPlain: 'GMDEI-2026!',
+    bookTitle: 'Memorias del Sur Andino',
+    bookSize: '14 x 21 cm (Novela / Ensayo)',
+    entryCondition: 'pdf',
+    entryLevelBadge: '+3',
+    detectedPages: 210,
+    detectedImages: 14,
+    wantsImageEditing: true,
+    imagesToAdd: 4,
+    detectedTables: 6,
+    tableSpecifications: client2.tableSpecifications,
+    detectedSpecs: detected2,
+    clientSpecs: client2,
+    specsMatch: false,
+    projectStatus: 'pending_human_review',
+    correctionChannel: 'email',
+    totalCost: 1215,
+    deposit50: 607.5,
+    depositPaid: false,
+    balancePaid: false,
+    paymentValidated: false,
+    signatureDataUrl: '',
+    signedAt: '',
+    currentStage: 2,
+    digitacionJpgChancesLeft: 6,
+    digitacionJpgChancesMax: 6,
+    generalDiagramChancesLeft: 3,
+    generalDiagramChancesMax: 3,
+    printedSamplesLeft: 3,
+    printedSamplesMax: 3,
+    printedSamplesDelivered: 0,
+    stage4Corrections: [],
+    coverApproved: false,
+    coverPreviewUrl: '/assets/portada-2.jpg',
+    flipbookUrl: '',
+    proofPdfUrl: '',
+    finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
+    isbnCode: '',
+    stage10UppercaseApproval: '',
+    stages: buildInitialStagesState('pdf', { specsMatch: false }),
+    addendums: [],
+    logs: [],
+    auditLogs: [
+      createAuditLogEntry({
+        stageNumber: 1,
+        actorRole: 'client',
+        actorName: 'Roberto Salvatierra',
+        eventType: 'discrepancy_detected',
+        notes:
+          'Cliente reportó discrepancia: detectado 2 img / 1 tabla vs declarado 14 img (+4 nuevas) / 6 tablas.',
+      }),
+      createAuditLogEntry({
+        stageNumber: 2,
+        actorRole: 'system',
+        actorName: 'Sistema gmDEI',
+        eventType: 'discrepancy_detected',
+        notes:
+          'Avance automático bloqueado. Proyecto pasado a estado pending_human_review para revisión del equipo humano.',
+      }),
+    ],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  return [demo1, demo2];
 }
 
 /**
@@ -178,18 +574,32 @@ export async function savePricingSettings(settings: PricingSettings): Promise<vo
 }
 
 export function getLocalProjects(): EditorialProject[] {
-  if (typeof window === 'undefined') return [getDemoSeedProject()];
+  if (typeof window === 'undefined') return getDemoSeedProjects();
   const raw = localStorage.getItem(STORAGE_KEYS.PROJECTS);
   if (!raw) {
-    const initial = [getDemoSeedProject()];
-    localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(initial));
-    return initial;
+    // Migrar proyectos previos de v1 si existen y combinar con los demos nuevos
+    const legacyRaw = localStorage.getItem(STORAGE_KEYS.LEGACY_PROJECTS);
+    const seed = getDemoSeedProjects();
+    let merged = seed;
+    if (legacyRaw) {
+      try {
+        const legacyParsed = (JSON.parse(legacyRaw) as EditorialProject[]).map(normalizeProject);
+        const nonDuplicateLegacy = legacyParsed.filter(
+          (lp) => !seed.some((s) => s.code === lp.code)
+        );
+        merged = [...nonDuplicateLegacy, ...seed];
+      } catch {
+        merged = seed;
+      }
+    }
+    localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(merged));
+    return merged;
   }
   try {
-    const parsed = JSON.parse(raw) as EditorialProject[];
-    return parsed.length > 0 ? parsed : [getDemoSeedProject()];
+    const parsed = (JSON.parse(raw) as EditorialProject[]).map(normalizeProject);
+    return parsed.length > 0 ? parsed : getDemoSeedProjects();
   } catch {
-    return [getDemoSeedProject()];
+    return getDemoSeedProjects();
   }
 }
 
@@ -198,8 +608,63 @@ export function saveLocalProjects(projects: EditorialProject[]): void {
   localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(projects));
 }
 
-export async function saveOrUpdateProject(project: EditorialProject): Promise<EditorialProject> {
-  const updated = { ...project, updatedAt: new Date().toISOString() };
+/**
+ * Sube un comprobante o archivo de etapa a Supabase Storage (si está configurado)
+ * o retorna un Data URL seguro para respaldo local.
+ */
+export async function uploadEvidenceFile(
+  file: File,
+  folderPath: string
+): Promise<{ url: string; fileName: string }> {
+  const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+  if (supabase) {
+    try {
+      const storagePath = `${folderPath}/${Date.now()}-${safeName}`;
+      const { error } = await supabase.storage
+        .from('gmdei-evidences')
+        .upload(storagePath, file, { upsert: true });
+      if (!error) {
+        const { data } = supabase.storage.from('gmdei-evidences').getPublicUrl(storagePath);
+        if (data?.publicUrl) {
+          return { url: data.publicUrl, fileName: file.name };
+        }
+      }
+    } catch {
+      // Continúa a Data URL local
+    }
+  }
+
+  const dataUrl = await new Promise<string>((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => resolve('');
+    reader.readAsDataURL(file);
+  });
+
+  return { url: dataUrl || `/evidences/${safeName}`, fileName: file.name };
+}
+
+export async function saveOrUpdateProject(
+  project: EditorialProject,
+  newAuditEntries?: StageAuditLog[]
+): Promise<EditorialProject> {
+  // Validar invariante secuencial estricto antes de persistir
+  const invariant = validateSequentialStageInvariant(project.stages);
+  if (!invariant.valid) {
+    throw new Error(invariant.reason);
+  }
+
+  const combinedAuditLogs =
+    newAuditEntries && newAuditEntries.length > 0
+      ? [...newAuditEntries, ...(project.auditLogs || [])]
+      : project.auditLogs || [];
+
+  const updated = normalizeProject({
+    ...project,
+    auditLogs: combinedAuditLogs,
+    updatedAt: new Date().toISOString(),
+  });
 
   if (typeof window !== 'undefined') {
     const list = getLocalProjects();
@@ -214,46 +679,84 @@ export async function saveOrUpdateProject(project: EditorialProject): Promise<Ed
 
   if (supabase) {
     try {
-      await supabase.from('projects').upsert({
-        id: updated.id.startsWith('proj-') ? undefined : updated.id,
-        code: updated.code,
-        client_name: updated.clientName,
-        client_email: updated.clientEmail,
-        client_phone: updated.clientPhone,
-        book_title: updated.bookTitle,
-        book_size: updated.bookSize,
-        entry_condition: updated.entryCondition,
-        entry_level_badge: updated.entryLevelBadge,
-        detected_pages: updated.detectedPages,
-        detected_images: updated.detectedImages,
-        wants_image_editing: updated.wantsImageEditing,
-        images_to_add: updated.imagesToAdd,
-        detected_tables: updated.detectedTables,
-        table_specifications: updated.tableSpecifications,
-        correction_channel: updated.correctionChannel,
-        total_cost: updated.totalCost,
-        deposit_50: updated.deposit50,
-        deposit_paid: updated.depositPaid,
-        balance_paid: updated.balancePaid,
-        signature_data_url: updated.signatureDataUrl,
-        signed_at: updated.signedAt,
-        current_stage: updated.currentStage,
-        digitacion_jpg_chances_left: updated.digitacionJpgChancesLeft,
-        general_diagram_chances_left: updated.generalDiagramChancesLeft,
-        printed_samples_left: updated.printedSamplesLeft,
-        printed_samples_delivered: updated.printedSamplesDelivered,
-        cover_approved: updated.coverApproved,
-        cover_preview_url: updated.coverPreviewUrl,
-        flipbook_url: updated.flipbookUrl,
-        proof_pdf_url: updated.proofPdfUrl,
-        final_files_url: updated.finalFilesUrl,
-        isbn_code: updated.isbnCode,
-        stage10_uppercase_approval: updated.stage10UppercaseApproval,
-        stage10_approved_at: updated.stage10ApprovedAt,
-        stages_state: updated.stages,
-        extra_addendums: updated.addendums,
-        updated_at: updated.updatedAt,
-      });
+      const { data: upsertedProj } = await supabase
+        .from('projects')
+        .upsert(
+          {
+            id: updated.id.startsWith('proj-') ? undefined : updated.id,
+            code: updated.code,
+            client_name: updated.clientName,
+            client_email: updated.clientEmail,
+            client_phone: updated.clientPhone,
+            book_title: updated.bookTitle,
+            book_size: updated.bookSize,
+            entry_condition: updated.entryCondition,
+            entry_level_badge: updated.entryLevelBadge,
+            detected_pages: updated.detectedPages,
+            detected_images: updated.detectedImages,
+            wants_image_editing: updated.wantsImageEditing,
+            images_to_add: updated.imagesToAdd,
+            detected_tables: updated.detectedTables,
+            table_specifications: updated.tableSpecifications,
+            detected_specs: updated.detectedSpecs,
+            client_specs: updated.clientSpecs,
+            specs_match: updated.specsMatch,
+            project_status: updated.projectStatus,
+            correction_channel: updated.correctionChannel,
+            total_cost: updated.totalCost,
+            deposit_50: updated.deposit50,
+            deposit_paid: updated.depositPaid,
+            balance_paid: updated.balancePaid,
+            payment_amount_reported: updated.paymentAmountReported ?? 0,
+            payment_proof_url: updated.paymentProofUrl ?? '',
+            payment_proof_name: updated.paymentProofName ?? '',
+            payment_submitted_at: updated.paymentSubmittedAt || null,
+            payment_validated: updated.paymentValidated,
+            payment_validated_at: updated.paymentValidatedAt || null,
+            signature_data_url: updated.signatureDataUrl,
+            signed_at: updated.signedAt || null,
+            current_stage: updated.currentStage,
+            digitacion_jpg_chances_left: updated.digitacionJpgChancesLeft,
+            general_diagram_chances_left: updated.generalDiagramChancesLeft,
+            printed_samples_left: updated.printedSamplesLeft,
+            printed_samples_delivered: updated.printedSamplesDelivered,
+            stage4_file_url: updated.stage4FileUrl ?? '',
+            stage4_file_name: updated.stage4FileName ?? '',
+            stage4_corrections: updated.stage4Corrections,
+            stage5_approved_at: updated.stage5ApprovedAt || null,
+            cover_approved: updated.coverApproved,
+            cover_preview_url: updated.coverPreviewUrl,
+            flipbook_url: updated.flipbookUrl,
+            proof_pdf_url: updated.proofPdfUrl,
+            final_files_url: updated.finalFilesUrl,
+            isbn_code: updated.isbnCode,
+            stage10_uppercase_approval: updated.stage10UppercaseApproval,
+            stage10_approved_at: updated.stage10ApprovedAt || null,
+            final_logbook_generated_at: updated.finalLogbookGeneratedAt || null,
+            stages_state: updated.stages,
+            extra_addendums: updated.addendums,
+            updated_at: updated.updatedAt,
+          },
+          { onConflict: 'code' }
+        )
+        .select('id')
+        .single();
+
+      if (upsertedProj?.id && newAuditEntries && newAuditEntries.length > 0) {
+        await supabase.from('stage_audit_logs').insert(
+          newAuditEntries.map((entry) => ({
+            project_id: upsertedProj.id,
+            stage_number: entry.stageNumber,
+            actor_role: entry.actorRole,
+            actor_name: entry.actorName,
+            event_type: entry.eventType,
+            notes: entry.notes,
+            evidence_url: entry.evidenceUrl || '',
+            metadata: entry.metadata || {},
+            created_at: entry.createdAt,
+          }))
+        );
+      }
     } catch {
       // Respaldo en localStorage ya completado
     }
@@ -263,8 +766,141 @@ export async function saveOrUpdateProject(project: EditorialProject): Promise<Ed
 }
 
 /**
- * Crea un usuario y contraseña en Supabase Auth para el cliente tras confirmar el pago del 50%,
- * registra su proyecto y establece la sesión activa para redirigirlo a /mi-proyecto.
+ * Crea un proyecto que entra en análisis humano (Etapa 2 -> pending_human_review)
+ * cuando lo detectado automáticamente NO concuerda con lo declarado por el cliente.
+ */
+export async function createProjectPendingHumanReview(params: {
+  projectCode: string;
+  clientName: string;
+  clientEmail: string;
+  clientPhone: string;
+  password: string;
+  bookTitle: string;
+  bookSize: string;
+  detectedSpecs: ProjectSpecsSnapshot;
+  clientSpecs: ProjectSpecsSnapshot;
+  correctionChannel: CorrectionChannel;
+  totalCost: number;
+  deposit50: number;
+}): Promise<{ project: EditorialProject; session: AuthSessionUser }> {
+  const condObj =
+    ENTRY_CONDITIONS_LADDER.find((c) => c.id === params.clientSpecs.entryCondition) ||
+    ENTRY_CONDITIONS_LADDER[0];
+  let supabaseUserId = `user-${Date.now()}`;
+
+  if (supabase) {
+    try {
+      const { data: signUpData } = await supabase.auth.signUp({
+        email: params.clientEmail.trim().toLowerCase(),
+        password: params.password,
+        options: {
+          data: {
+            full_name: params.clientName,
+            phone: params.clientPhone,
+            role: 'client',
+          },
+        },
+      });
+      if (signUpData?.user?.id) supabaseUserId = signUpData.user.id;
+    } catch {
+      // Continúa en modo local sincronizado
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const initialAudits: StageAuditLog[] = [
+    createAuditLogEntry({
+      stageNumber: 1,
+      actorRole: 'client',
+      actorName: params.clientName.trim(),
+      eventType: 'discrepancy_detected',
+      notes: `Cliente indicó discrepancia en Etapa 1. Detectado: ${params.detectedSpecs.pages} págs, ${params.detectedSpecs.images} img, ${params.detectedSpecs.tables} tablas. Declarado: ${params.clientSpecs.pages} págs, ${params.clientSpecs.images} img (+${params.clientSpecs.imagesToAdd} nuevas), ${params.clientSpecs.tables} tablas. ${params.clientSpecs.clientNotes || ''}`,
+      metadata: {
+        detectedSpecs: params.detectedSpecs,
+        clientSpecs: params.clientSpecs,
+      },
+    }),
+    createAuditLogEntry({
+      stageNumber: 2,
+      actorRole: 'system',
+      actorName: 'Sistema gmDEI',
+      eventType: 'discrepancy_detected',
+      notes:
+        'Avance automático a cotización bloqueado. Proyecto derivado a revisión humana del equipo gmDEI (pending_human_review).',
+    }),
+  ];
+
+  const newProject: EditorialProject = {
+    id: `proj-${Date.now()}`,
+    code: params.projectCode,
+    clientId: supabaseUserId,
+    clientName: params.clientName.trim(),
+    clientEmail: params.clientEmail.trim().toLowerCase(),
+    clientPhone: params.clientPhone.trim(),
+    clientPasswordPlain: params.password,
+    bookTitle: params.bookTitle.trim(),
+    bookSize: params.bookSize,
+    entryCondition: params.clientSpecs.entryCondition,
+    entryLevelBadge: condObj.badge,
+    detectedPages: params.clientSpecs.pages,
+    detectedImages: params.clientSpecs.images,
+    wantsImageEditing: params.clientSpecs.wantsImageEditing,
+    imagesToAdd: params.clientSpecs.imagesToAdd,
+    detectedTables: params.clientSpecs.tables,
+    tableSpecifications: params.clientSpecs.tableSpecifications,
+    detectedSpecs: params.detectedSpecs,
+    clientSpecs: params.clientSpecs,
+    specsMatch: false,
+    projectStatus: 'pending_human_review',
+    correctionChannel: params.correctionChannel,
+    totalCost: params.totalCost,
+    deposit50: params.deposit50,
+    depositPaid: false,
+    balancePaid: false,
+    paymentValidated: false,
+    signatureDataUrl: '',
+    signedAt: '',
+    currentStage: 2,
+    digitacionJpgChancesLeft: 6,
+    digitacionJpgChancesMax: 6,
+    generalDiagramChancesLeft: 3,
+    generalDiagramChancesMax: 3,
+    printedSamplesLeft: 3,
+    printedSamplesMax: 3,
+    printedSamplesDelivered: 0,
+    stage4Corrections: [],
+    coverApproved: false,
+    coverPreviewUrl: '/assets/portada-1.jpg',
+    flipbookUrl: '',
+    proofPdfUrl: '',
+    finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
+    isbnCode: '',
+    stage10UppercaseApproval: '',
+    stages: buildInitialStagesState(params.clientSpecs.entryCondition, { specsMatch: false }),
+    addendums: [],
+    logs: [],
+    auditLogs: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const saved = await saveOrUpdateProject(newProject, initialAudits);
+
+  const session: AuthSessionUser = {
+    id: supabaseUserId,
+    email: saved.clientEmail,
+    fullName: saved.clientName,
+    role: 'client',
+    projectCode: saved.code,
+  };
+  setActiveSession(session);
+  return { project: saved, session };
+}
+
+/**
+ * Crea un usuario y proyecto en Etapa 3 tras firmar el contrato PDF y cargar el comprobante
+ * del depósito ESTRICTO del 50 %. El acceso a las etapas de producción (Etapa 4+) queda
+ * pendiente hasta que el equipo valide la transferencia en /admin.
  */
 export async function registerClientAndCreateProjectAfterPayment(params: {
   projectCode: string;
@@ -281,9 +917,15 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
   imagesToAdd: number;
   detectedTables: number;
   tableSpecifications: string;
+  detectedSpecs: ProjectSpecsSnapshot;
+  clientSpecs: ProjectSpecsSnapshot;
+  specsMatch: boolean;
   correctionChannel: CorrectionChannel;
   totalCost: number;
   deposit50: number;
+  paymentAmountReported: number;
+  paymentProofUrl: string;
+  paymentProofName: string;
   signatureDataUrl: string;
 }): Promise<{ project: EditorialProject; session: AuthSessionUser }> {
   const condObj =
@@ -292,7 +934,6 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
 
   let supabaseUserId = `user-${Date.now()}`;
 
-  // 1. Intentar alta real en Supabase Auth si las variables de entorno están configuradas
   if (supabase) {
     try {
       const { data: signUpData } = await supabase.auth.signUp({
@@ -314,6 +955,39 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     }
   }
 
+  const nowIso = new Date().toISOString();
+  const initialAudits: StageAuditLog[] = [
+    createAuditLogEntry({
+      stageNumber: 1,
+      actorRole: 'client',
+      actorName: params.clientName.trim(),
+      eventType: 'stage_approved',
+      notes: `Confirmación de diagnóstico Etapa 1: ${params.detectedPages} págs, ${params.detectedImages} img, ${params.detectedTables} tablas.`,
+    }),
+    createAuditLogEntry({
+      stageNumber: 2,
+      actorRole: 'system',
+      actorName: 'Sistema gmDEI',
+      eventType: 'stage_approved',
+      notes: `Ruta definida (${condObj.badge} ${condObj.title}) sin discrepancias.`,
+    }),
+    createAuditLogEntry({
+      stageNumber: 3,
+      actorRole: 'client',
+      actorName: params.clientName.trim(),
+      eventType: 'payment_submitted',
+      notes: `Contrato firmado electrónicamente y comprobante del 50 % estricto (USD ${params.paymentAmountReported.toFixed(
+        2
+      )}) enviado para validación administrativa.`,
+      evidenceUrl: params.paymentProofUrl,
+      metadata: {
+        paymentProofName: params.paymentProofName,
+        amountReported: params.paymentAmountReported,
+        expectedDeposit50: params.deposit50,
+      },
+    }),
+  ];
+
   const newProject: EditorialProject = {
     id: `proj-${Date.now()}`,
     code: params.projectCode,
@@ -332,14 +1006,23 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     imagesToAdd: params.imagesToAdd,
     detectedTables: params.detectedTables,
     tableSpecifications: params.tableSpecifications,
+    detectedSpecs: params.detectedSpecs,
+    clientSpecs: params.clientSpecs,
+    specsMatch: params.specsMatch,
+    projectStatus: 'pending_payment_validation' as ProjectOverallStatus,
     correctionChannel: params.correctionChannel,
     totalCost: params.totalCost,
     deposit50: params.deposit50,
-    depositPaid: true,
+    depositPaid: false,
     balancePaid: false,
+    paymentAmountReported: params.paymentAmountReported,
+    paymentProofUrl: params.paymentProofUrl,
+    paymentProofName: params.paymentProofName,
+    paymentSubmittedAt: nowIso,
+    paymentValidated: false,
     signatureDataUrl: params.signatureDataUrl,
-    signedAt: new Date().toISOString(),
-    currentStage: 3, // Etapas 1 y 2 completadas con la firma y anticipo del 50 %
+    signedAt: nowIso,
+    currentStage: 3, // Etapa 3 pendiente de validación de transferencia en /admin
     digitacionJpgChancesLeft: 6,
     digitacionJpgChancesMax: 6,
     generalDiagramChancesLeft: 3,
@@ -347,6 +1030,7 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     printedSamplesLeft: 3,
     printedSamplesMax: 3,
     printedSamplesDelivered: 0,
+    stage4Corrections: [],
     coverApproved: false,
     coverPreviewUrl: '/assets/portada-1.jpg',
     flipbookUrl: `https://gmdei.editorial/flipbook/${params.projectCode.toLowerCase()}`,
@@ -354,25 +1038,30 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '978-9917-0-9102-8',
     stage10UppercaseApproval: '',
-    stages: buildInitialStagesState(params.entryCondition),
+    stages: buildInitialStagesState(params.entryCondition, {
+      specsMatch: true,
+      paymentSubmitted: true,
+      paymentValidated: false,
+    }),
     addendums: [],
     logs: [],
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    auditLogs: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
   };
 
-  await saveOrUpdateProject(newProject);
+  const saved = await saveOrUpdateProject(newProject, initialAudits);
 
   const session: AuthSessionUser = {
     id: supabaseUserId,
-    email: newProject.clientEmail,
-    fullName: newProject.clientName,
+    email: saved.clientEmail,
+    fullName: saved.clientName,
     role: 'client',
-    projectCode: newProject.code,
+    projectCode: saved.code,
   };
 
   setActiveSession(session);
-  return { project: newProject, session };
+  return { project: saved, session };
 }
 
 export function getActiveSession(): AuthSessionUser | null {
@@ -398,17 +1087,12 @@ export function setActiveSession(session: AuthSessionUser | null): void {
   }
 }
 
-/**
- * Autenticación de cliente o administrador aplicando estricto aislamiento RLS
- * (cada cliente solo puede recuperar su propio proyecto asignado a su email/usuario).
- */
 export async function authenticateUser(
   emailOrUser: string,
   password: string
 ): Promise<{ session: AuthSessionUser; error?: string }> {
   const cleanEmail = emailOrUser.trim().toLowerCase();
 
-  // Credenciales de Administrador gmDEI
   if (
     (cleanEmail === 'admin@gmdei.com' || cleanEmail === 'admin') &&
     (password === 'admin123' || password === 'gmdei2026')
@@ -423,7 +1107,6 @@ export async function authenticateUser(
     return { session: adminSession };
   }
 
-  // Intentar login contra Supabase Auth si está configurado
   if (supabase) {
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
@@ -431,8 +1114,7 @@ export async function authenticateUser(
         password,
       });
       if (!error && data.user) {
-        const role =
-          (data.user.user_metadata?.role as 'client' | 'admin') || 'client';
+        const role = (data.user.user_metadata?.role as 'client' | 'admin') || 'client';
         const session: AuthSessionUser = {
           id: data.user.id,
           email: data.user.email || cleanEmail,
@@ -443,16 +1125,14 @@ export async function authenticateUser(
         return { session };
       }
     } catch {
-      // Continúa a verificación de proyectos registrados
+      // Continúa a verificación local
     }
   }
 
-  // Verificar proyectos del cliente (simulando la política RLS auth.uid() = client_id)
   const projects = getLocalProjects();
   const matchedProject = projects.find(
     (p) =>
-      p.clientEmail.toLowerCase() === cleanEmail ||
-      p.code.toLowerCase() === cleanEmail
+      p.clientEmail.toLowerCase() === cleanEmail || p.code.toLowerCase() === cleanEmail
   );
 
   if (!matchedProject) {
@@ -484,9 +1164,6 @@ export async function authenticateUser(
   return { session: clientSession };
 }
 
-/**
- * Política RLS en cliente: devuelve ÚNICAMENTE el proyecto que pertenece al usuario autenticado
- */
 export function getProjectForAuthenticatedClient(
   session: AuthSessionUser
 ): EditorialProject | null {

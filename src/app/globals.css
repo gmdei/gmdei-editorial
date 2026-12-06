@@ -22,29 +22,28 @@
 
 html {
   scroll-behavior: smooth;
-  background-color: var(--bg);
-  color: var(--ink);
+  background-color: #ffffff;
+  color: #193847;
 }
 
 body {
-  background-color: var(--bg);
-  color: var(--ink);
+  background-color: #ffffff;
+  color: #193847;
   font-family: Arial, Helvetica, sans-serif;
   line-height: 1.5;
   min-height: 100svh;
   overflow-x: clip;
 }
 
-/* Textura fija de grano / ruido analógico idéntica a biegajaca-sztuka.pl */
-body::after {
-  content: "";
-  z-index: 50;
-  pointer-events: none;
-  opacity: 0.14;
+/* Textura sutil opcional solo en contenedores editoriales que la soliciten */
+.editorial-grain-surface {
+  position: relative;
+}
+
+/* Fundido limpio sobre blanco puro (#FFFFFF) para videos/ilustraciones de transición */
+.blend-white-stage {
   mix-blend-mode: multiply;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 0 0.5 0 0 0 1.2 -0.1'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  position: fixed;
-  inset: 0;
+  background-color: #ffffff;
 }
 
 /* Tipografía Poster (Archivo Black Italic / Impact Condensed style de biegajaca-sztuka.pl) */

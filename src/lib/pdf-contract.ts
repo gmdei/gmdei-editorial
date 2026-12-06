@@ -3,8 +3,10 @@ import {
   CorrectionChannel,
   EDITORIAL_STAGES_11,
   ENTRY_CONDITIONS_LADDER,
+  EditorialProject,
   EntryConditionId,
   PricingSettings,
+  STAGE_STATUS_META,
 } from './editorial-data';
 
 export interface QuoteContractPayload {
@@ -497,6 +499,321 @@ export async function generateContractPdfBytes(
         color: orangeColor,
       }
     );
+  }
+
+  return pdfDoc.save();
+}
+
+/**
+ * Envuelve texto largo en múltiples líneas para pdf-lib sin desbordar los márgenes.
+ */
+function wrapPdfLine(text: string, maxChars: number): string[] {
+  const clean = safePdfText(text).replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if ((current + ' ' + word).trim().length > maxChars) {
+      if (current) lines.push(current);
+      current = word;
+    } else {
+      current = (current + ' ' + word).trim();
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+/**
+ * Genera la Bitácora Final del Proyecto en PDF al concluir la Etapa 11 (o para auditoría en /admin).
+ * Consolida en un solo documento cronológico toda la información, métricas de rondas (3/6/3),
+ * canal único utilizado, especificaciones, comprobantes y todas las evidencias de la Etapa 1 a la 11.
+ */
+export async function generateProjectLogbookPdfBytes(
+  project: EditorialProject
+): Promise<Uint8Array> {
+  const pdfDoc = await PDFDocument.create();
+  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const fontSerifBold = await pdfDoc.embedFont(StandardFonts.TimesRomanBold);
+
+  const blueColor = rgb(7 / 255, 81 / 255, 122 / 255); // #07517A
+  const orangeColor = rgb(233 / 255, 52 / 255, 22 / 255); // #E93416
+  const greenColor = rgb(30 / 255, 99 / 255, 75 / 255);
+  const inkColor = rgb(25 / 255, 56 / 255, 71 / 255);
+  const mutedColor = rgb(95 / 255, 114 / 255, 126 / 255);
+  const lightBg = rgb(247 / 255, 244 / 255, 238 / 255);
+
+  const pageWidth = 595.28;
+  const pageHeight = 841.89;
+  let page = pdfDoc.addPage([pageWidth, pageHeight]);
+  let y = pageHeight - 40;
+
+  const ensureSpace = (needed: number) => {
+    if (y - needed < 48) {
+      page = pdfDoc.addPage([pageWidth, pageHeight]);
+      page.drawRectangle({ x: 0, y: 0, width: 10, height: pageHeight, color: blueColor });
+      y = pageHeight - 44;
+    }
+  };
+
+  // Banda lateral portada de bitácora
+  page.drawRectangle({ x: 0, y: 0, width: 10, height: pageHeight, color: orangeColor });
+  page.drawRectangle({
+    x: 10,
+    y: pageHeight - 102,
+    width: pageWidth - 10,
+    height: 102,
+    color: lightBg,
+  });
+
+  page.drawText('gmDEI EDITORIAL', {
+    x: 34,
+    y: pageHeight - 40,
+    size: 20,
+    font: fontSerifBold,
+    color: blueColor,
+  });
+  page.drawText(safePdfText('BITACORA FINAL Y EXPEDIENTE CRONOLOGICO DE PRODUCCION (ETAPAS 1 A 11)'), {
+    x: 34,
+    y: pageHeight - 60,
+    size: 9.5,
+    font: fontBold,
+    color: orangeColor,
+  });
+  page.drawText(
+    safePdfText(
+      `Codigo: ${project.code}  |  Emitida: ${new Date().toLocaleString('es-BO')}  |  ISBN: ${
+        project.isbnCode || 'Pendiente'
+      }`
+    ),
+    {
+      x: 34,
+      y: pageHeight - 78,
+      size: 8.5,
+      font: fontRegular,
+      color: mutedColor,
+    }
+  );
+
+  y = pageHeight - 124;
+
+  // 1. Resumen del Proyecto
+  page.drawText(safePdfText('1. IDENTIFICACION DEL PROYECTO Y CANAL UNICO'), {
+    x: 34,
+    y,
+    size: 11,
+    font: fontBold,
+    color: blueColor,
+  });
+  y -= 15;
+
+  const summaryLines = [
+    `Obra: "${project.bookTitle}"  |  Formato: ${project.bookSize}`,
+    `Autor / Cliente: ${project.clientName}  |  Email: ${project.clientEmail}  |  Tel: ${project.clientPhone}`,
+    `Condicion de entrada: ${project.entryCondition} (${project.entryLevelBadge})  |  Coincidencia Etapa 1: ${
+      project.specsMatch ? 'SI (Automatico confirmado)' : 'NO (Validado por equipo humano)'
+    }`,
+    `Canal Unico Utilizado: ${
+      project.correctionChannel === 'whatsapp'
+        ? 'WHATSAPP EXCLUSIVO (Email bloqueado)'
+        : 'EMAIL EXCLUSIVO (WhatsApp bloqueado)'
+    }`,
+    `Inversion Total: USD ${project.totalCost.toFixed(2)}  |  Anticipo 50%: USD ${project.deposit50.toFixed(
+      2
+    )} (${project.paymentValidated ? 'VALIDADO' : 'PENDIENTE'})`,
+  ];
+
+  for (const line of summaryLines) {
+    for (const wrapped of wrapPdfLine(line, 92)) {
+      ensureSpace(14);
+      page.drawText(wrapped, { x: 38, y, size: 8.8, font: fontRegular, color: inkColor });
+      y -= 12.5;
+    }
+  }
+
+  y -= 8;
+
+  // 2. Métricas de Rondas y Límites 3/6/3
+  ensureSpace(75);
+  page.drawText(safePdfText('2. METRICAS DE RONDAS UTILIZADAS (LIMITES 3 / 6 / 3)'), {
+    x: 34,
+    y,
+    size: 11,
+    font: fontBold,
+    color: blueColor,
+  });
+  y -= 15;
+
+  const digUsed = Math.max(0, project.digitacionJpgChancesMax - project.digitacionJpgChancesLeft);
+  const genUsed = Math.max(0, project.generalDiagramChancesMax - project.generalDiagramChancesLeft);
+  const totalStageRounds = project.stages.reduce((acc, s) => acc + s.roundsUsed, 0);
+
+  const metricLines = [
+    `- Digitación / Condicion JPG (Limite 6): ${digUsed} usadas / ${project.digitacionJpgChancesMax} maximas (${project.digitacionJpgChancesLeft} restantes).`,
+    `- Correcciones Generales de Diagramacion (Limite 3): ${genUsed} usadas / ${project.generalDiagramChancesMax} maximas (${project.generalDiagramChancesLeft} restantes).`,
+    `- Muestras Fisicas Impresas (Limite 3): ${project.printedSamplesDelivered} entregadas / ${project.printedSamplesMax} maximas (${project.printedSamplesLeft} restantes).`,
+    `- Total de rondas acumuladas por etapa: ${totalStageRounds}  |  Adendas aprobadas: ${
+      project.addendums.filter((a) => a.status === 'approved_paid').length
+    }`,
+  ];
+  for (const ml of metricLines) {
+    ensureSpace(14);
+    page.drawText(safePdfText(ml), { x: 38, y, size: 8.6, font: fontRegular, color: inkColor });
+    y -= 12.5;
+  }
+
+  y -= 8;
+
+  // 3. Evidencias Clave (Etapa 1, Etapa 3, Etapa 5, Etapa 9 y Etapa 10)
+  ensureSpace(85);
+  page.drawText(safePdfText('3. EVIDENCIAS CRITICAS DE CUMPLIMIENTO (ETAPAS 1 A 11)'), {
+    x: 34,
+    y,
+    size: 11,
+    font: fontBold,
+    color: blueColor,
+  });
+  y -= 15;
+
+  const evidenceLines = [
+    `[Etapa 1] Detectado: ${project.detectedSpecs.pages} pags, ${project.detectedSpecs.images} img, ${project.detectedSpecs.tables} tablas | Cliente: ${project.clientSpecs.pages} pags, ${project.clientSpecs.images} img (+${project.clientSpecs.imagesToAdd} nuevas), ${project.clientSpecs.tables} tablas.`,
+    `[Etapa 3] Comprobante 50%: ${project.paymentProofName || 'Registrado'} (Monto reportado: USD ${(
+      project.paymentAmountReported ?? project.deposit50
+    ).toFixed(2)}) | Validado: ${
+      project.paymentValidatedAt
+        ? new Date(project.paymentValidatedAt).toLocaleString('es-BO')
+        : project.paymentValidated
+        ? 'SI'
+        : 'Pendiente'
+    }`,
+    `[Etapa 4] Correcciones geolocalizadas enviadas: ${project.stage4Corrections.length} rondas estructuradas.`,
+    `[Etapa 5] Aprobacion tras metamorfosis editorial: ${
+      project.stage5ApprovedAt
+        ? new Date(project.stage5ApprovedAt).toLocaleString('es-BO')
+        : 'Pendiente'
+    }`,
+    `[Etapa 9] Cubierta oficial aprobada: ${project.coverApproved ? 'SI (Desbloqueada)' : 'NO'}`,
+    `[Etapa 10] Declaracion solemne (>= 20 palabras MAYUSCULAS): ${
+      project.stage10UppercaseApproval
+        ? `"${project.stage10UppercaseApproval}" (${
+            project.stage10ApprovedAt
+              ? new Date(project.stage10ApprovedAt).toLocaleString('es-BO')
+              : 'Registrada'
+          })`
+        : 'Pendiente'
+    }`,
+  ];
+
+  for (const ev of evidenceLines) {
+    for (const wrapped of wrapPdfLine(ev, 92)) {
+      ensureSpace(13);
+      page.drawText(wrapped, { x: 38, y, size: 8.3, font: fontRegular, color: inkColor });
+      y -= 11.8;
+    }
+  }
+
+  y -= 10;
+
+  // 4. Estado Secuencial Consolidado de las 11 Etapas
+  ensureSpace(40);
+  page.drawText(safePdfText('4. RESUMEN SECUENCIAL POR ETAPA (ETAPAS 1 A 11)'), {
+    x: 34,
+    y,
+    size: 11,
+    font: fontBold,
+    color: blueColor,
+  });
+  y -= 15;
+
+  for (const st of project.stages) {
+    ensureSpace(26);
+    const meta = STAGE_STATUS_META[st.status] || { label: st.status };
+    const headerLine = `ETAPA ${String(st.id).padStart(2, '0')} · ${st.title} — [${meta.label.toUpperCase()}]`;
+    page.drawText(safePdfText(headerLine), {
+      x: 38,
+      y,
+      size: 8.5,
+      font: fontBold,
+      color: st.status === 'approved' ? greenColor : inkColor,
+    });
+    y -= 11;
+    const subLine = `   Tarifa: USD ${st.customPrice.toFixed(2)} | Rondas: ${st.roundsUsed}/${
+      st.maxRounds
+    } | Aprobada: ${
+      st.approvedAt ? new Date(st.approvedAt).toLocaleString('es-BO') : 'Pendiente'
+    }${st.deliverableName ? ` | Archivo: ${st.deliverableName}` : ''}`;
+    page.drawText(safePdfText(subLine), {
+      x: 38,
+      y,
+      size: 7.8,
+      font: fontRegular,
+      color: mutedColor,
+    });
+    y -= 12.5;
+  }
+
+  y -= 8;
+
+  // 5. Registro Cronológico Completo de Auditoría (stage_audit_logs)
+  ensureSpace(40);
+  page.drawText(safePdfText('5. HISTORIAL CRONOLOGICO DE AUDITORIA (STAGE_AUDIT_LOGS)'), {
+    x: 34,
+    y,
+    size: 11,
+    font: fontBold,
+    color: blueColor,
+  });
+  y -= 15;
+
+  const chronological = [...(project.auditLogs || [])].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+
+  if (chronological.length === 0) {
+    ensureSpace(16);
+    page.drawText(safePdfText('Sin eventos de auditoria registrados.'), {
+      x: 38,
+      y,
+      size: 8.5,
+      font: fontRegular,
+      color: mutedColor,
+    });
+  } else {
+    for (const log of chronological) {
+      ensureSpace(34);
+      const stamp = new Date(log.createdAt).toLocaleString('es-BO');
+      const titleLine = `[${stamp}] ETAPA ${String(log.stageNumber).padStart(2, '0')} | ${log.actorRole.toUpperCase()} (${log.actorName}) | ${log.eventType}`;
+      page.drawText(safePdfText(titleLine), {
+        x: 38,
+        y,
+        size: 8,
+        font: fontBold,
+        color: log.actorRole === 'admin' ? blueColor : orangeColor,
+      });
+      y -= 10.5;
+      for (const wrapped of wrapPdfLine(log.notes, 94)) {
+        ensureSpace(12);
+        page.drawText(wrapped, { x: 44, y, size: 7.8, font: fontRegular, color: inkColor });
+        y -= 10.5;
+      }
+      if (log.evidenceUrl) {
+        ensureSpace(12);
+        const evText = log.evidenceUrl.startsWith('data:')
+          ? 'Evidencia adjunta (imagen/archivo almacenado en expediente)'
+          : `Evidencia: ${log.evidenceUrl}`;
+        page.drawText(safePdfText(evText), {
+          x: 44,
+          y,
+          size: 7.5,
+          font: fontRegular,
+          color: mutedColor,
+        });
+        y -= 10.5;
+      }
+      y -= 3;
+    }
   }
 
   return pdfDoc.save();

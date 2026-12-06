@@ -1,5 +1,5 @@
 -- =====================================================================================
--- gmDEI Editorial — Esquema Completo PostgreSQL + Supabase Auth + Row Level Security (RLS)
+-- gmDEI Editorial — Esquema Completo PostgreSQL + Supabase Auth + RLS + Bloqueo Secuencial
 -- =====================================================================================
 
 -- 1. Extensiones necesarias
@@ -50,8 +50,8 @@ create table if not exists public.pricing_settings (
   surcharge_pdf_conversion numeric(10,2) not null default 120.00,    -- +3 PDF (conversión a Word)
   surcharge_jpg_numbered numeric(10,2) not null default 210.00,      -- +2 JPG numerados por página (OCR + compilación)
   surcharge_loose_files numeric(10,2) not null default 280.00,       -- +1 Digitado en archivos sueltos (compilación)
-  surcharge_jpg_unorganized numeric(10,2) not null default 390.00,   -- 0 JPG sin organizar (organización + OCR, menor costo que digitación)
-  surcharge_manuscript numeric(10,2) not null default 650.00,        -- 0 Manuscrito (digitación completa, recorrido más largo y mayor costo)
+  surcharge_jpg_unorganized numeric(10,2) not null default 390.00,   -- 0 JPG sin organizar (organización + OCR)
+  surcharge_manuscript numeric(10,2) not null default 650.00,        -- 0 Manuscrito (digitación completa)
   image_edit_cost numeric(10,2) not null default 15.00,              -- Costo por edición de imagen detectada
   image_insert_cost numeric(10,2) not null default 18.00,            -- Costo por inclusión de imagen nueva
   table_layout_cost numeric(10,2) not null default 25.00,            -- Costo por maquetación de tabla
@@ -64,7 +64,7 @@ create table if not exists public.pricing_settings (
 
 insert into public.pricing_settings (id) values (1) on conflict (id) do nothing;
 
--- 4. Proyectos Editoriales
+-- 4. Proyectos Editoriales (Incluye Etapa 1-5 specs, discrepancias, pago 50% + comprobante y bloqueo secuencial)
 create table if not exists public.projects (
   id uuid primary key default uuid_generate_v4(),
   code text not null unique, -- Ej: GMDEI-2026-4821
@@ -91,20 +91,44 @@ create table if not exists public.projects (
   images_to_add int not null default 0,
   detected_tables int not null default 0,
   table_specifications text default '',
+  -- Etapa 1 y Etapa 2: Detección automática vs declaración del cliente
+  detected_specs jsonb not null default '{}'::jsonb,
+  client_specs jsonb not null default '{}'::jsonb,
+  specs_match boolean not null default true,
+  project_status text not null default 'active' check (
+    project_status in (
+      'active',
+      'pending_human_review',
+      'pending_payment_validation',
+      'completed'
+    )
+  ),
   correction_channel text not null check (correction_channel in ('whatsapp', 'email')),
   total_cost numeric(10,2) not null default 0,
   deposit_50 numeric(10,2) not null default 0,
   deposit_paid boolean not null default false,
   balance_paid boolean not null default false,
+  -- Etapa 3: Comprobante de transferencia 50% estricto
+  payment_amount_reported numeric(10,2) default 0,
+  payment_proof_url text default '',
+  payment_proof_name text default '',
+  payment_submitted_at timestamptz,
+  payment_validated boolean not null default false,
+  payment_validated_at timestamptz,
   signature_data_url text,
   signed_at timestamptz,
   current_stage int not null default 1 check (current_stage between 1 and 11),
-  -- Límites y contadores globales
-  digitacion_jpg_chances_left int not null default 6,   -- Hasta 6 correcciones en etapa de Digitación y condición JPG
+  -- Límites y contadores globales (3 / 6 / 3)
+  digitacion_jpg_chances_left int not null default 6,   -- Hasta 6 correcciones en Digitación/JPG
   general_diagram_chances_left int not null default 3,  -- Hasta 3 correcciones generales de diagramación
-  printed_samples_left int not null default 3,          -- Hasta 3 muestras impresas por proyecto
+  printed_samples_left int not null default 3,          -- Hasta 3 muestras físicas impresas por proyecto
   printed_samples_delivered int not null default 0,
-  -- Controles especiales Etapas 9 y 10
+  -- Etapa 4 y Etapa 5
+  stage4_file_url text default '',
+  stage4_file_name text default '',
+  stage4_corrections jsonb not null default '[]'::jsonb,
+  stage5_approved_at timestamptz,
+  -- Controles especiales Etapas 9, 10 y 11
   cover_approved boolean not null default false,
   cover_preview_url text default '/assets/portada-1.jpg',
   flipbook_url text default '',
@@ -113,7 +137,8 @@ create table if not exists public.projects (
   isbn_code text default '',
   stage10_uppercase_approval text default '',
   stage10_approved_at timestamptz,
-  -- Precios por etapa y desglose personalizado en JSONB
+  final_logbook_generated_at timestamptz,
+  -- Precios por etapa y estado secuencial en JSONB
   stage_prices jsonb not null default '{}'::jsonb,
   stages_state jsonb not null default '[]'::jsonb,
   extra_addendums jsonb not null default '[]'::jsonb,
@@ -121,7 +146,7 @@ create table if not exists public.projects (
   updated_at timestamptz not null default now()
 );
 
--- 5. Registro de Rondas de Corrección y Aprobaciones
+-- 5. Registro de Rondas de Corrección (compatibilidad con canal único)
 create table if not exists public.correction_logs (
   id uuid primary key default uuid_generate_v4(),
   project_id uuid not null references public.projects(id) on delete cascade,
@@ -134,6 +159,86 @@ create table if not exists public.correction_logs (
   created_at timestamptz not null default now()
 );
 
+-- 6. Tabla de Auditoría Histórica por Etapa (stage_audit_logs) para Bitácora Final
+create table if not exists public.stage_audit_logs (
+  id uuid primary key default uuid_generate_v4(),
+  project_id uuid not null references public.projects(id) on delete cascade,
+  stage_number int not null check (stage_number between 1 and 11),
+  actor_role text not null check (actor_role in ('admin', 'client', 'system')),
+  actor_name text not null,
+  event_type text not null check (
+    event_type in (
+      'file_sent',
+      'discrepancy_detected',
+      'human_review_approved',
+      'payment_submitted',
+      'payment_validated',
+      'correction_requested',
+      'version_resent',
+      'stage_approved',
+      'cover_approved',
+      'sample_delivered',
+      'stage10_declaration',
+      'project_closed'
+    )
+  ),
+  notes text not null default '',
+  evidence_url text not null default '',
+  metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists idx_stage_audit_logs_project_stage
+  on public.stage_audit_logs (project_id, stage_number, created_at desc);
+
+-- =====================================================================================
+-- TRIGGER DE BLOQUEO SECUENCIAL ESTRICTO EN BACKEND (PROHIBIDO SALTAR ETAPAS)
+-- =====================================================================================
+-- Garantiza a nivel de base de datos que ninguna Etapa N (N > 1) puede desbloquearse
+-- ni pasar a un estado activo/aprobado si la Etapa N - 1 no tiene status = 'approved'
+-- con un registro de aprobación válido (approvedAt).
+create or replace function public.enforce_sequential_stage_progression()
+returns trigger
+language plpgsql
+as $$
+declare
+  idx int;
+  prev_stage jsonb;
+  curr_stage jsonb;
+  prev_status text;
+  curr_status text;
+begin
+  if jsonb_typeof(new.stages_state) = 'array' and jsonb_array_length(new.stages_state) >= 2 then
+    for idx in 1..(jsonb_array_length(new.stages_state) - 1) loop
+      prev_stage := new.stages_state -> (idx - 1);
+      curr_stage := new.stages_state -> idx;
+      prev_status := coalesce(prev_stage->>'status', 'locked');
+      curr_status := coalesce(curr_stage->>'status', 'locked');
+
+      if curr_status <> 'locked' and prev_status <> 'approved' then
+        raise exception 'BLOQUEO SECUENCIAL GMDEI: No se puede habilitar ni avanzar a la Etapa % mientras la Etapa % no tenga estado approved.',
+          coalesce(curr_stage->>'id', (idx + 1)::text),
+          coalesce(prev_stage->>'id', idx::text);
+      end if;
+    end loop;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enforce_sequential_stages on public.projects;
+create trigger trg_enforce_sequential_stages
+  before insert or update of stages_state, current_stage on public.projects
+  for each row execute procedure public.enforce_sequential_stage_progression();
+
+-- =====================================================================================
+-- STORAGE BUCKET PARA COMPROBANTES Y ARCHIVOS EDITORIALES (Opcional en Supabase Storage)
+-- =====================================================================================
+insert into storage.buckets (id, name, public)
+values ('gmdei-evidences', 'gmdei-evidences', true)
+on conflict (id) do nothing;
+
 -- =====================================================================================
 -- POLÍTICAS DE SEGURIDAD ROW LEVEL SECURITY (RLS)
 -- =====================================================================================
@@ -142,6 +247,7 @@ alter table public.profiles enable row level security;
 alter table public.pricing_settings enable row level security;
 alter table public.projects enable row level security;
 alter table public.correction_logs enable row level security;
+alter table public.stage_audit_logs enable row level security;
 
 -- Helper function para verificar si el usuario autenticado es Admin
 create or replace function public.is_admin()
@@ -156,8 +262,7 @@ as $$
   );
 $$;
 
--- Políticas para profiles:
--- Cada cliente ve únicamente su propio perfil; el Admin ve y edita todos.
+-- Políticas para profiles
 create policy "Clientes ven su propio perfil"
   on public.profiles for select
   using (auth.uid() = id or public.is_admin());
@@ -166,8 +271,7 @@ create policy "Clientes actualizan su propio perfil"
   on public.profiles for update
   using (auth.uid() = id or public.is_admin());
 
--- Políticas para pricing_settings:
--- Lectura pública para el cotizador en (/); escritura exclusiva para rol admin.
+-- Políticas para pricing_settings
 create policy "Tarifario visible para cotizador público"
   on public.pricing_settings for select
   using (true);
@@ -177,9 +281,7 @@ create policy "Solo admin edita tarifario global"
   using (public.is_admin())
   with check (public.is_admin());
 
--- Políticas para projects:
--- Cada cliente autenticado ve y actualiza ÚNICAMENTE su propio proyecto (client_id = auth.uid() o client_email = auth.jwt()->>'email').
--- El Admin tiene control total sobre todos los proyectos.
+-- Políticas para projects
 create policy "Cliente ve únicamente su propio proyecto"
   on public.projects for select
   using (
@@ -188,7 +290,7 @@ create policy "Cliente ve únicamente su propio proyecto"
     or public.is_admin()
   );
 
-create policy "Creación de proyecto al confirmar cotización y depósito"
+create policy "Creación de proyecto al confirmar cotización o enviar a análisis humano"
   on public.projects for insert
   with check (
     auth.uid() = client_id
@@ -196,7 +298,7 @@ create policy "Creación de proyecto al confirmar cotización y depósito"
     or public.is_admin()
   );
 
-create policy "Cliente actualiza contadores/aprobaciones de su propio proyecto y Admin todo"
+create policy "Cliente actualiza su propio proyecto y Admin todo"
   on public.projects for update
   using (
     auth.uid() = client_id
@@ -208,7 +310,7 @@ create policy "Solo Admin elimina proyectos"
   on public.projects for delete
   using (public.is_admin());
 
--- Políticas para correction_logs:
+-- Políticas para correction_logs
 create policy "Cliente ve historial de rondas de su propio proyecto"
   on public.correction_logs for select
   using (
@@ -225,6 +327,27 @@ create policy "Cliente registra ronda de corrección en su propio proyecto"
     exists (
       select 1 from public.projects p
       where p.id = correction_logs.project_id
+        and (p.client_id = auth.uid() or lower(p.client_email) = lower(coalesce(auth.jwt()->>'email', '')) or public.is_admin())
+    )
+  );
+
+-- Políticas para stage_audit_logs
+create policy "Cliente ve auditoría de su propio proyecto y Admin ve todo"
+  on public.stage_audit_logs for select
+  using (
+    exists (
+      select 1 from public.projects p
+      where p.id = stage_audit_logs.project_id
+        and (p.client_id = auth.uid() or lower(p.client_email) = lower(coalesce(auth.jwt()->>'email', '')) or public.is_admin())
+    )
+  );
+
+create policy "Cliente o Admin registra evento de auditoría en proyecto autorizado"
+  on public.stage_audit_logs for insert
+  with check (
+    exists (
+      select 1 from public.projects p
+      where p.id = stage_audit_logs.project_id
         and (p.client_id = auth.uid() or lower(p.client_email) = lower(coalesce(auth.jwt()->>'email', '')) or public.is_admin())
     )
   );

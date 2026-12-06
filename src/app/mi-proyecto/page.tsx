@@ -9,22 +9,31 @@ import {
   EditorialProject,
   ExtraAddendum,
   PricingSettings,
+  STAGE5_METAMORPHOSIS_NOTICE,
+  STAGE_STATUS_META,
+  Stage4CorrectionSubmission,
+  Stage4GeolocatedCorrectionItem,
+  StageStatus,
 } from '@/lib/editorial-data';
 import {
   AuthSessionUser,
   authenticateUser,
+  createAuditLogEntry,
   fetchPricingSettings,
   getActiveSession,
+  getBlockingPreviousStage,
   getProjectForAuthenticatedClient,
+  isStageUnlocked,
   saveOrUpdateProject,
   setActiveSession,
+  uploadEvidenceFile,
 } from '@/lib/supabase';
 import { withBasePath } from '@/lib/audiobooks-config';
 import {
   AlertTriangle,
   ArrowLeft,
-  BookOpen,
   CheckCircle2,
+  Clock,
   Download,
   ExternalLink,
   FileText,
@@ -32,15 +41,18 @@ import {
   LogOut,
   Mail,
   MessageCircle,
-  Package,
+  Plus,
   RefreshCw,
+  ShieldAlert,
   ShieldCheck,
-  Sparkles,
+  Trash2,
+  Upload,
+  UserCheck,
 } from 'lucide-react';
 
 /**
  * Valida la frase solemne exigida en Etapa 10:
- * Al menos 20 palabras y completamente en MAYÚSCULAS (permitiendo signos de puntuación y números).
+ * Al menos 20 palabras y completamente en MAYÚSCULAS.
  */
 function validateStage10UppercasePhrase(input: string): {
   isValid: boolean;
@@ -59,7 +71,6 @@ function validateStage10UppercasePhrase(input: string): {
   }
   const words = trimmed.split(/\s+/).filter((w) => w.length > 0);
   const wordCount = words.length;
-  // Debe tener letras y no contener ninguna minúscula (incluyendo áéíóúñü)
   const hasLetters = /[A-ZÁÉÍÓÚÑÜ]/.test(trimmed);
   const hasLowercase = /[a-záéíóúñü]/.test(trimmed);
   const isAllUppercase = hasLetters && !hasLowercase;
@@ -99,11 +110,23 @@ export default function MiProyectoPage() {
   const [loginPassword, setLoginPassword] = useState<string>('GMDEI-2026!');
   const [loginError, setLoginError] = useState<string>('');
 
-  // Etapa seleccionada en la vista del portal
-  const [selectedStageId, setSelectedStageId] = useState<number>(3);
+  // Etapa seleccionada y mensajes
+  const [selectedStageId, setSelectedStageId] = useState<number>(4);
   const [correctionNotes, setCorrectionNotes] = useState<string>('');
   const [statusBanner, setStatusBanner] = useState<string>('');
   const [uppercasePhraseInput, setUppercasePhraseInput] = useState<string>('');
+
+  // Etapa 3 (para clientes que regresan después de aprobación humana en Etapa 2)
+  const [portalDepositAmount, setPortalDepositAmount] = useState<string>('');
+  const [portalStrict50Checked, setPortalStrict50Checked] = useState<boolean>(false);
+  const [portalProofFile, setPortalProofFile] = useState<File | null>(null);
+  const [isUploadingProof, setIsUploadingProof] = useState<boolean>(false);
+
+  // Etapa 4: Correcciones geolocalizadas (Antes / Después / Ambos + Página + Nota)
+  const [showStage4CorrectionForm, setShowStage4CorrectionForm] = useState<boolean>(false);
+  const [stage4Items, setStage4Items] = useState<Stage4GeolocatedCorrectionItem[]>([
+    { id: 'c-1', position: 'Antes', pageNumber: '', note: '' },
+  ]);
 
   const loadClientContext = () => {
     const active = getActiveSession();
@@ -114,6 +137,7 @@ export default function MiProyectoPage() {
       if (clientProj) {
         setSelectedStageId(clientProj.currentStage);
         setUppercasePhraseInput(clientProj.stage10UppercaseApproval || '');
+        setPortalDepositAmount(clientProj.deposit50.toFixed(2));
       }
     }
     fetchPricingSettings().then(setPricing);
@@ -137,6 +161,7 @@ export default function MiProyectoPage() {
     if (clientProj) {
       setSelectedStageId(clientProj.currentStage);
       setUppercasePhraseInput(clientProj.stage10UppercaseApproval || '');
+      setPortalDepositAmount(clientProj.deposit50.toFixed(2));
     }
   };
 
@@ -146,7 +171,7 @@ export default function MiProyectoPage() {
     setProject(null);
   };
 
-  // Si no hay sesión activa -> Mostrar pantalla de Login con protección RLS
+  // Pantalla de login con aislamiento RLS
   if (!session || !project) {
     return (
       <div className="min-h-screen flex flex-col bg-[#F7F4EE] text-[#193847]">
@@ -162,7 +187,7 @@ export default function MiProyectoPage() {
               href="/"
               className="inline-flex items-center gap-1.5 text-xs font-bold text-[#07517A] hover:text-[#E93416]"
             >
-              <ArrowLeft className="h-4 w-4" /> Volver a Cotizador Público
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" /> Volver a Inicio
             </Link>
           </div>
         </header>
@@ -170,7 +195,7 @@ export default function MiProyectoPage() {
         <main className="mx-auto flex flex-1 max-w-md flex-col justify-center px-6 py-14">
           <div className="rounded-2xl border border-[#DCE4E4] bg-white p-8 shadow-md">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-[#07517A]/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#07517A]">
-              <ShieldCheck className="h-3.5 w-3.5 text-[#E93416]" />
+              <ShieldCheck className="h-3.5 w-3.5 text-[#E93416]" aria-hidden="true" />
               Supabase Auth + Políticas RLS
             </div>
             <h1 className="font-editorial mt-3 text-3xl font-bold text-[#07517A]">
@@ -194,6 +219,9 @@ export default function MiProyectoPage() {
                   name="loginEmail"
                   type="text"
                   autoComplete="username"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   required
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
@@ -231,25 +259,18 @@ export default function MiProyectoPage() {
 
               <button
                 type="submit"
-                className="w-full rounded-xl bg-[#07517A] py-3.5 text-sm font-bold text-white hover:bg-[#07517A]/90"
+                className="min-h-[48px] w-full rounded-xl bg-[#07517A] py-3 text-sm font-bold text-white hover:bg-[#07517A]/90"
               >
                 Iniciar Sesión en /mi-proyecto →
               </button>
             </form>
 
-            <div className="mt-6 rounded-xl bg-[#F7F4EE] p-4 text-xs text-[#526C7A]">
-              <p className="font-bold text-[#07517A]">Credenciales de prueba precargadas:</p>
-              <p className="mt-1 font-mono">
-                Usuario: <strong>camila@ejemplo.bo</strong>
-                <br />
-                Contraseña: <strong>GMDEI-2026!</strong>
-              </p>
-              <p className="mt-2">
-                O cotiza un libro nuevo en{' '}
-                <Link href="/#cotizador" className="font-bold text-[#E93416] underline">
-                  la página pública
-                </Link>{' '}
-                para crear tu propio usuario al instante.
+            <div className="mt-6 space-y-2 rounded-xl bg-[#F7F4EE] p-4 text-xs text-[#526C7A]">
+              <p className="font-bold text-[#07517A]">Cuentas de demostración:</p>
+              <p className="font-mono">
+                • Etapa 4 activa: <strong>camila@ejemplo.bo</strong> / <strong>GMDEI-2026!</strong>
+                <br />• Discrepancia Etapa 2: <strong>roberto@ejemplo.bo</strong> /{' '}
+                <strong>GMDEI-2026!</strong>
               </p>
             </div>
           </div>
@@ -258,7 +279,7 @@ export default function MiProyectoPage() {
     );
   }
 
-  // Datos de la etapa activa seleccionada
+  // Datos de la etapa seleccionada
   const stageDef =
     EDITORIAL_STAGES_11.find((s) => s.id === selectedStageId) || EDITORIAL_STAGES_11[0];
   const stageState =
@@ -267,33 +288,264 @@ export default function MiProyectoPage() {
     ENTRY_CONDITIONS_LADDER.find((c) => c.id === project.entryCondition) ||
     ENTRY_CONDITIONS_LADDER[0];
 
-  // Cálculo de chances restantes para la etapa seleccionada y los límites globales
-  const stageChancesLeft = Math.max(0, stageState.maxRounds - stageState.roundsUsed);
+  // Bloqueo secuencial estricto: prohibido saltar etapas
+  const unlockedBySequence = isStageUnlocked(project, stageDef.id);
+  const blockingStage = getBlockingPreviousStage(project, stageDef.id);
+  const isStageLocked = !unlockedBySequence || stageState.status === 'locked';
 
+  // Contadores de chances (3/6/3)
+  const stageChancesLeft = Math.max(0, stageState.maxRounds - stageState.roundsUsed);
   const relevantGlobalPoolLeft = stageDef.usesDigitacionJpgPool
     ? project.digitacionJpgChancesLeft
     : stageDef.usesGeneralDiagramPool
     ? project.generalDiagramChancesLeft
     : 99;
-
   const isPhysicalSampleStage = stageDef.id === 8 || stageDef.id === 9;
   const physicalSamplePoolLeft = isPhysicalSampleStage ? project.printedSamplesLeft : 99;
 
-  // Determina si algún límite aplicable llegó a 0 chances
   const hasZeroChancesInApplicableLimit =
-    stageChancesLeft === 0 ||
-    relevantGlobalPoolLeft === 0 ||
-    physicalSamplePoolLeft === 0;
+    stageChancesLeft === 0 || relevantGlobalPoolLeft === 0 || physicalSamplePoolLeft === 0;
 
-  // Candado obligatorio Etapa 9: bloqueada hasta que el Admin marque la portada como aprobada
+  // Candado Etapa 9 (Portada) y Etapa 10 (20 palabras MAYÚSCULAS)
   const isStage9BlockedByCover = stageDef.id === 9 && !project.coverApproved;
-
-  // Validación obligatoria Etapa 10: frase de al menos 20 palabras en MAYÚSCULAS
   const stage10Validation = validateStage10UppercasePhrase(uppercasePhraseInput);
+  const stageStatusMeta = STAGE_STATUS_META[stageState.status];
 
-  // Acción 1: Aprobar Etapa Actual
+  // Filtrar historial de auditoría de esta etapa
+  const stageAuditHistory = (project.auditLogs || []).filter(
+    (log) => log.stageNumber === stageDef.id
+  );
+
+  // Enviar comprobante del 50% desde el portal (caso de cliente aprobado tras revisión humana en Etapa 2)
+  const handleSubmitStage3ProofFromPortal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusBanner('');
+    const parsedAmt = Number(portalDepositAmount.replace(',', '.'));
+    if (!Number.isFinite(parsedAmt) || Math.abs(parsedAmt - project.deposit50) >= 0.01) {
+      setStatusBanner(
+        `El monto debe coincidir exactamente con el 50 % requerido: USD ${project.deposit50.toFixed(2)}.`
+      );
+      return;
+    }
+    if (!portalStrict50Checked) {
+      setStatusBanner('Confirma explícitamente que depositaste el 50 % exacto.');
+      return;
+    }
+    if (!portalProofFile) {
+      setStatusBanner('Adjunta la foto o comprobante de transferencia bancaria.');
+      return;
+    }
+
+    setIsUploadingProof(true);
+    try {
+      const uploaded = await uploadEvidenceFile(portalProofFile, `payment-proofs/${project.code}`);
+      const nowIso = new Date().toISOString();
+
+      const updatedStages = project.stages.map((st) =>
+        st.id === 3 ? { ...st, status: 'pending_human_review' as StageStatus } : st
+      );
+
+      const auditEntry = createAuditLogEntry({
+        stageNumber: 3,
+        actorRole: 'client',
+        actorName: project.clientName,
+        eventType: 'payment_submitted',
+        notes: `Comprobante de depósito 50 % estricto (USD ${parsedAmt.toFixed(
+          2
+        )}) cargado desde el portal del cliente.`,
+        evidenceUrl: uploaded.url,
+      });
+
+      const saved = await saveOrUpdateProject(
+        {
+          ...project,
+          projectStatus: 'pending_payment_validation',
+          paymentAmountReported: parsedAmt,
+          paymentProofUrl: uploaded.url,
+          paymentProofName: uploaded.fileName,
+          paymentSubmittedAt: nowIso,
+          stages: updatedStages,
+        },
+        [auditEntry]
+      );
+      setProject(saved);
+
+      const waMsg = [
+        `📘 *CONFIRMACIÓN DE DEPÓSITO 50 % — gmDEI EDITORIAL*`,
+        `• Código: ${saved.code}`,
+        `• Autor: ${saved.clientName} (${saved.clientPhone} / ${saved.clientEmail})`,
+        `• Libro: "${saved.bookTitle}"`,
+        `• Monto 50 % exacto: USD ${saved.deposit50.toFixed(2)}`,
+        `• Comprobante: ${uploaded.fileName}`,
+      ].join('\n');
+      window.open(
+        `https://wa.me/${pricing.whatsapp_official.replace(/\D/g, '')}?text=${encodeURIComponent(
+          waMsg
+        )}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
+
+      setStatusBanner(
+        '✓ Comprobante del 50 % guardado y enviado a WhatsApp de gmDEI. El paso a Etapa 4 se activará al validarse en /admin.'
+      );
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : 'Error al subir el comprobante.');
+    } finally {
+      setIsUploadingProof(false);
+    }
+  };
+
+  // ETAPA 4: Enviar correcciones geolocalizadas (Antes / Después / Ambos + Página + Nota) al CANAL ÚNICO
+  const handleSubmitStage4Corrections = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStatusBanner('');
+
+    if (isStageLocked) {
+      setStatusBanner('Etapa bloqueada por secuencia. Debes aprobar la etapa anterior primero.');
+      return;
+    }
+
+    const validItems = stage4Items.filter(
+      (item) => item.pageNumber.trim() !== '' && item.note.trim() !== ''
+    );
+    if (validItems.length === 0) {
+      setStatusBanner(
+        'Completa al menos un ajuste indicando ubicación (Antes/Después/Ambos), número de página y nota detallada.'
+      );
+      return;
+    }
+
+    if (hasZeroChancesInApplicableLimit) {
+      setStatusBanner(
+        'Has llegado a 0 rondas disponibles en esta etapa. Solicita una adenda por costo extra.'
+      );
+      return;
+    }
+
+    const newRoundNumber = stageState.roundsUsed + 1;
+    const roundCode = `[${project.code} | ETAPA 04 - REVISION ARCHIVO | Ronda ${newRoundNumber}/${stageState.maxRounds}]`;
+    const nowIso = new Date().toISOString();
+
+    const formattedListText = validItems
+      .map(
+        (it, idx) =>
+          `${idx + 1}) [Ubicación: ${it.position} | Página: ${it.pageNumber}] ${it.note.trim()}`
+      )
+      .join('\n');
+
+    const submission: Stage4CorrectionSubmission = {
+      id: `s4-${Date.now()}`,
+      roundCode,
+      items: validItems,
+      channel: project.correctionChannel,
+      createdAt: nowIso,
+    };
+
+    // Etapa 4 queda en estado changes_requested ("Pendiente de aprobación"), bloqueando Etapa 5
+    const updatedStages = project.stages.map((st) =>
+      st.id === 4
+        ? {
+            ...st,
+            status: 'changes_requested' as StageStatus,
+            roundsUsed: newRoundNumber,
+            lastRoundCode: roundCode,
+            clientFeedbackSummary: `${validItems.length} corrección(es) geolocalizada(s) enviada(s).`,
+          }
+        : st
+    );
+
+    const auditEntry = createAuditLogEntry({
+      stageNumber: 4,
+      actorRole: 'client',
+      actorName: project.clientName,
+      eventType: 'correction_requested',
+      notes: `${roundCode}\n${formattedListText}`,
+      metadata: { items: validItems, channel: project.correctionChannel },
+    });
+
+    const saved = await saveOrUpdateProject(
+      {
+        ...project,
+        stage4Corrections: [submission, ...(project.stage4Corrections || [])],
+        stages: updatedStages,
+        logs: [
+          {
+            id: `log-${Date.now()}`,
+            stageId: 4,
+            stageTitle: stageDef.title,
+            roundCode,
+            channel: project.correctionChannel,
+            notes: formattedListText,
+            structuredItems: validItems,
+            createdAt: nowIso,
+          },
+          ...project.logs,
+        ],
+      },
+      [auditEntry]
+    );
+
+    setProject(saved);
+    setShowStage4CorrectionForm(false);
+    setStage4Items([{ id: `c-${Date.now()}`, position: 'Antes', pageNumber: '', note: '' }]);
+
+    // Despacho automático al CANAL ÚNICO elegido al firmar (WhatsApp o Email)
+    const dispatchBody = `${roundCode}\nLibro: "${project.bookTitle}"\nAutor: ${project.clientName}\n\nCORRECCIONES GEOLOCALIZADAS (ETAPA 4):\n${formattedListText}`;
+
+    if (project.correctionChannel === 'whatsapp') {
+      const waUrl = `https://wa.me/${pricing.whatsapp_official.replace(
+        /\D/g,
+        ''
+      )}?text=${encodeURIComponent(dispatchBody)}`;
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      setStatusBanner(
+        '✓ Correcciones de Etapa 4 guardadas y despachadas a tu canal único (WhatsApp). Etapa 4 queda pendiente de nueva versión y aprobación (Etapa 5 bloqueada).'
+      );
+    } else {
+      const mailtoUrl = `mailto:${pricing.email_official}?subject=${encodeURIComponent(
+        roundCode
+      )}&body=${encodeURIComponent(dispatchBody)}`;
+      window.location.href = mailtoUrl;
+      setStatusBanner(
+        '✓ Correcciones de Etapa 4 guardadas y despachadas a tu canal único (Email). Etapa 4 queda pendiente de nueva versión y aprobación (Etapa 5 bloqueada).'
+      );
+    }
+  };
+
+  // Aprobar Etapa Actual (Etapas 4 a 11; Etapas 2 y 3 se validan por equipo/admin cuando corresponde)
   const handleApproveStage = async () => {
     setStatusBanner('');
+
+    if (isStageLocked) {
+      setStatusBanner(
+        `No puedes aprobar la Etapa ${stageDef.id} porque la Etapa ${
+          blockingStage?.id || stageDef.id - 1
+        } aún no ha sido aprobada.`
+      );
+      return;
+    }
+
+    if (stageDef.id === 2 && stageState.status === 'pending_human_review') {
+      setStatusBanner(
+        'La Etapa 2 está en análisis por el equipo humano de gmDEI. Solo Administración puede aprobar la discrepancia.'
+      );
+      return;
+    }
+
+    if (stageDef.id === 3 && !project.paymentValidated) {
+      setStatusBanner(
+        'La Etapa 3 requiere que Administración valide tu comprobante de depósito del 50 % en /admin.'
+      );
+      return;
+    }
+
+    if (stageDef.id === 4 && stageState.status === 'changes_requested') {
+      setStatusBanner(
+        'Hay correcciones solicitadas en la Etapa 4. Espera a que el administrador envíe la nueva versión corregida antes de aprobar.'
+      );
+      return;
+    }
 
     if (isStage9BlockedByCover) {
       setStatusBanner(
@@ -307,50 +559,90 @@ export default function MiProyectoPage() {
       return;
     }
 
+    const nowIso = new Date().toISOString();
     const nextStageId = Math.min(11, selectedStageId + 1);
+    const isClosingProject = selectedStageId === 11;
+
     const updatedStages = project.stages.map((st) => {
       if (st.id === selectedStageId) {
         return {
           ...st,
-          status: 'completed' as const,
-          approvedAt: new Date().toISOString(),
+          status: 'approved' as StageStatus,
+          approvedAt: nowIso,
+          approvedBy: project.clientName,
         };
       }
-      if (st.id === nextStageId && st.status === 'locked') {
+      if (!isClosingProject && st.id === nextStageId && st.status === 'locked') {
         return {
           ...st,
-          status: 'current' as const,
+          status: 'in_progress' as StageStatus,
         };
       }
       return st;
     });
 
-    const updatedProject: EditorialProject = {
-      ...project,
-      currentStage: Math.max(project.currentStage, nextStageId),
-      stage10UppercaseApproval:
-        stageDef.id === 10 ? uppercasePhraseInput.trim() : project.stage10UppercaseApproval,
-      stage10ApprovedAt:
-        stageDef.id === 10 ? new Date().toISOString() : project.stage10ApprovedAt,
-      stages: updatedStages,
-    };
+    const auditEntries = [
+      createAuditLogEntry({
+        stageNumber: stageDef.id,
+        actorRole: 'client',
+        actorName: project.clientName,
+        eventType: isClosingProject
+          ? 'project_closed'
+          : stageDef.id === 10
+          ? 'stage10_declaration'
+          : 'stage_approved',
+        notes:
+          stageDef.id === 5
+            ? `Aprobación explícita tras nueva metamorfosis editorial registrada el ${new Date(
+                nowIso
+              ).toLocaleString('es-BO')}.`
+            : stageDef.id === 10
+            ? `Declaración solemne en MAYÚSCULAS aprobada: "${uppercasePhraseInput.trim()}"`
+            : isClosingProject
+            ? 'Proyecto editorial concluido en Etapa 11. Bitácora Final habilitada en /admin.'
+            : `Etapa ${String(stageDef.id).padStart(2, '0')} aprobada explícitamente por el autor.`,
+      }),
+    ];
 
-    const saved = await saveOrUpdateProject(updatedProject);
-    setProject(saved);
-    setSelectedStageId(nextStageId);
-    setStatusBanner(
-      `✓ Etapa ${String(stageDef.id).padStart(2, '0')} ("${stageDef.title}") aprobada con éxito.`
-    );
+    try {
+      const saved = await saveOrUpdateProject(
+        {
+          ...project,
+          projectStatus: isClosingProject ? 'completed' : project.projectStatus,
+          currentStage: isClosingProject ? 11 : Math.max(project.currentStage, nextStageId),
+          stage5ApprovedAt: stageDef.id === 5 ? nowIso : project.stage5ApprovedAt,
+          stage10UppercaseApproval:
+            stageDef.id === 10 ? uppercasePhraseInput.trim() : project.stage10UppercaseApproval,
+          stage10ApprovedAt: stageDef.id === 10 ? nowIso : project.stage10ApprovedAt,
+          finalLogbookGeneratedAt: isClosingProject ? nowIso : project.finalLogbookGeneratedAt,
+          stages: updatedStages,
+        },
+        auditEntries
+      );
+      setProject(saved);
+      if (!isClosingProject) setSelectedStageId(nextStageId);
+      setStatusBanner(
+        isClosingProject
+          ? '✓ ¡Felicitaciones! Etapa 11 completada y Bitácora Final del Proyecto generada.'
+          : `✓ Etapa ${String(stageDef.id).padStart(
+              2,
+              '0'
+            )} aprobada con fecha y hora registradas. Etapa ${String(nextStageId).padStart(
+              2,
+              '0'
+            )} desbloqueada.`
+      );
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : 'No se pudo aprobar la etapa.');
+    }
   };
 
-  // Acción 2: Pedir Corrección -> Descuenta 1 chance, genera código [CODIGO | ETAPA | Ronda X/Y] y abre ÚNICAMENTE el canal elegido
-  const handleRequestCorrection = async () => {
+  // Pedir corrección estándar (Etapas 5 a 10) -> Canal único + auditoría
+  const handleRequestStandardCorrection = async () => {
     setStatusBanner('');
 
-    if (isStage9BlockedByCover) {
-      setStatusBanner(
-        'La Etapa 9 se encuentra bloqueada hasta que el Administrador marque la portada como aprobada.'
-      );
+    if (isStageLocked || isStage9BlockedByCover) {
+      setStatusBanner('Esta etapa se encuentra bloqueada.');
       return;
     }
 
@@ -366,13 +658,17 @@ export default function MiProyectoPage() {
       2,
       '0'
     )} - ${stageDef.title.toUpperCase()} | Ronda ${newRoundNumber}/${stageState.maxRounds}]`;
+    const nowIso = new Date().toISOString();
 
     const updatedStages = project.stages.map((st) =>
       st.id === selectedStageId
         ? {
             ...st,
+            status: 'changes_requested' as StageStatus,
             roundsUsed: newRoundNumber,
             lastRoundCode: roundCode,
+            clientFeedbackSummary:
+              correctionNotes.trim() || 'Observaciones enviadas por canal único.',
           }
         : st
     );
@@ -380,68 +676,73 @@ export default function MiProyectoPage() {
     const newDigitacionLeft = stageDef.usesDigitacionJpgPool
       ? Math.max(0, project.digitacionJpgChancesLeft - 1)
       : project.digitacionJpgChancesLeft;
-
     const newGeneralLeft = stageDef.usesGeneralDiagramPool
       ? Math.max(0, project.generalDiagramChancesLeft - 1)
       : project.generalDiagramChancesLeft;
-
     const newSamplesLeft = isPhysicalSampleStage
       ? Math.max(0, project.printedSamplesLeft - 1)
       : project.printedSamplesLeft;
 
-    const logEntry = {
-      id: `log-${Date.now()}`,
-      stageId: stageDef.id,
-      stageTitle: stageDef.title,
-      roundCode,
-      channel: project.correctionChannel,
-      notes:
-        correctionNotes.trim() ||
-        'Solicitud de corrección enviada por canal oficial.',
-      createdAt: new Date().toISOString(),
-    };
+    const noteText =
+      correctionNotes.trim() || 'Solicitud de corrección enviada por canal oficial.';
 
-    const updatedProject: EditorialProject = {
-      ...project,
-      digitacionJpgChancesLeft: newDigitacionLeft,
-      generalDiagramChancesLeft: newGeneralLeft,
-      printedSamplesLeft: newSamplesLeft,
-      stages: updatedStages,
-      logs: [logEntry, ...project.logs],
-    };
+    const auditEntry = createAuditLogEntry({
+      stageNumber: stageDef.id,
+      actorRole: 'client',
+      actorName: project.clientName,
+      eventType: 'correction_requested',
+      notes: `${roundCode} — ${noteText}`,
+    });
 
-    const saved = await saveOrUpdateProject(updatedProject);
+    const saved = await saveOrUpdateProject(
+      {
+        ...project,
+        digitacionJpgChancesLeft: newDigitacionLeft,
+        generalDiagramChancesLeft: newGeneralLeft,
+        printedSamplesLeft: newSamplesLeft,
+        stages: updatedStages,
+        logs: [
+          {
+            id: `log-${Date.now()}`,
+            stageId: stageDef.id,
+            stageTitle: stageDef.title,
+            roundCode,
+            channel: project.correctionChannel,
+            notes: noteText,
+            createdAt: nowIso,
+          },
+          ...project.logs,
+        ],
+      },
+      [auditEntry]
+    );
+
     setProject(saved);
     setCorrectionNotes('');
 
-    // Abrir ÚNICAMENTE el canal elegido (wa.me prellenado o mailto:)
-    const messageBody = `${roundCode}\nObra: "${project.bookTitle}"\nCliente: ${
-      project.clientName
-    }\nObservaciones: ${
-      logEntry.notes
-    }`;
-
+    const messageBody = `${roundCode}\nObra: "${project.bookTitle}"\nCliente: ${project.clientName}\nObservaciones: ${noteText}`;
     if (project.correctionChannel === 'whatsapp') {
-      const waUrl = `https://wa.me/${pricing.whatsapp_official.replace(
-        /\D/g,
-        ''
-      )}?text=${encodeURIComponent(messageBody)}`;
-      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      window.open(
+        `https://wa.me/${pricing.whatsapp_official.replace(/\D/g, '')}?text=${encodeURIComponent(
+          messageBody
+        )}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
       setStatusBanner(
-        `✓ Se descontó 1 chance y se generó el código ${roundCode}. Abriendo canal exclusivo WhatsApp...`
+        `✓ Se descontó 1 chance y se envió el código ${roundCode} por WhatsApp exclusivo.`
       );
     } else {
-      const mailtoUrl = `mailto:${pricing.email_official}?subject=${encodeURIComponent(
+      window.location.href = `mailto:${pricing.email_official}?subject=${encodeURIComponent(
         roundCode
       )}&body=${encodeURIComponent(messageBody)}`;
-      window.location.href = mailtoUrl;
       setStatusBanner(
-        `✓ Se descontó 1 chance y se generó el código ${roundCode}. Abriendo canal exclusivo Email...`
+        `✓ Se descontó 1 chance y se preparó el correo ${roundCode} por Email exclusivo.`
       );
     }
   };
 
-  // Acción 3: Cuando llega a 0 chances -> "Solicitar cotización por costo extra"
+  // Adenda por costo extra cuando llega a 0 chances
   const handleRequestExtraCostQuote = async () => {
     const isSampleZero = isPhysicalSampleStage && project.printedSamplesLeft === 0;
     const amount = isSampleZero
@@ -461,32 +762,39 @@ export default function MiProyectoPage() {
       requestedAt: new Date().toISOString(),
     };
 
-    const updatedProject: EditorialProject = {
+    const saved = await saveOrUpdateProject({
       ...project,
       addendums: [newAddendum, ...project.addendums],
-    };
-
-    const saved = await saveOrUpdateProject(updatedProject);
+    });
     setProject(saved);
     setStatusBanner(
-      `✓ Solicitud de cotización por costo extra (USD ${amount.toFixed(
+      `✓ Solicitud de adenda (USD ${amount.toFixed(
         2
-      )}) enviada al Panel Administrativo (/admin). Una vez aprobada por el Admin se restaurarán tus chances.`
+      )}) enviada al Panel Administrativo (/admin).`
     );
   };
 
-  // Guardar frase en mayúsculas de Etapa 10
   const handleSaveStage10Phrase = async () => {
     if (!stage10Validation.isValid) {
       setStatusBanner(stage10Validation.reason);
       return;
     }
-    const updatedProject: EditorialProject = {
-      ...project,
-      stage10UppercaseApproval: uppercasePhraseInput.trim(),
-      stage10ApprovedAt: new Date().toISOString(),
-    };
-    const saved = await saveOrUpdateProject(updatedProject);
+    const nowIso = new Date().toISOString();
+    const auditEntry = createAuditLogEntry({
+      stageNumber: 10,
+      actorRole: 'client',
+      actorName: project.clientName,
+      eventType: 'stage10_declaration',
+      notes: `Declaración solemne de ≥ 20 palabras en MAYÚSCULAS registrada: "${uppercasePhraseInput.trim()}"`,
+    });
+    const saved = await saveOrUpdateProject(
+      {
+        ...project,
+        stage10UppercaseApproval: uppercasePhraseInput.trim(),
+        stage10ApprovedAt: nowIso,
+      },
+      [auditEntry]
+    );
     setProject(saved);
     setStatusBanner(
       '✓ Declaración solemne de ≥ 20 palabras en MAYÚSCULAS registrada. ¡Descarga del archivo final habilitada!'
@@ -495,7 +803,7 @@ export default function MiProyectoPage() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F4EE] text-[#193847]">
-      {/* Barra superior del Portal del Cliente */}
+      {/* Header del Portal del Cliente */}
       <header className="sticky top-0 z-40 border-b border-[#DCE4E4] bg-white">
         <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-6 lg:px-10">
           <div className="flex items-center gap-4">
@@ -512,7 +820,7 @@ export default function MiProyectoPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <Link
               href="/audiolibros"
               className="rounded-lg border border-[#E93416] bg-[#FFF5F2] px-3 py-2 text-xs font-bold text-[#E93416] hover:bg-[#E93416] hover:text-white"
@@ -522,10 +830,9 @@ export default function MiProyectoPage() {
             <button
               type="button"
               onClick={loadClientContext}
-              title="Sincronizar cambios del Admin"
               className="inline-flex items-center gap-1.5 rounded-lg border border-[#DCE4E4] bg-[#F7F4EE] px-3 py-2 text-xs font-bold text-[#07517A] hover:bg-[#DCE4E4]/50"
             >
-              <RefreshCw className="h-3.5 w-3.5" /> Sincronizar
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Sincronizar
             </button>
             <Link
               href="/admin"
@@ -538,44 +845,87 @@ export default function MiProyectoPage() {
               onClick={handleLogout}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#193847] px-3 py-2 text-xs font-bold text-white hover:bg-[#193847]/90"
             >
-              <LogOut className="h-3.5 w-3.5" /> Salir
+              <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Salir
             </button>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-10 lg:px-10">
-        {/* TABLERO SUPERIOR DE CONTADORES VISIBLES DE CHANCES RESTANTES */}
+      <main className="mx-auto w-full max-w-7xl flex-1 px-6 py-8 lg:px-10">
+        {/* BANNER GLOBAL DE ESTADO ESPECIAL (Análisis humano o validación de pago 50 %) */}
+        {project.projectStatus === 'pending_human_review' && (
+          <div
+            role="status"
+            className="mb-6 rounded-2xl border-2 border-purple-300 bg-purple-50 p-5 text-purple-950"
+          >
+            <div className="flex items-start gap-3">
+              <UserCheck className="mt-0.5 h-6 w-6 shrink-0 text-purple-700" aria-hidden="true" />
+              <div>
+                <h2 className="font-editorial text-lg font-bold">
+                  Tu proyecto está en análisis por el equipo humano de gmDEI
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed sm:text-sm">
+                  Como nos indicaste que tu archivo tiene características distintas a la detección
+                  automática, nuestro equipo editorial lo está revisando personalmente para proteger
+                  tu presupuesto y resultado. En cuanto aprobemos la Etapa 2 en <code>/admin</code>,
+                  se liberará tu cotización y firma en la Etapa 3.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {project.projectStatus === 'pending_payment_validation' && !project.paymentValidated && (
+          <div
+            role="status"
+            className="mb-6 rounded-2xl border-2 border-amber-300 bg-amber-50 p-5 text-amber-950"
+          >
+            <div className="flex items-start gap-3">
+              <Clock className="mt-0.5 h-6 w-6 shrink-0 text-amber-700" aria-hidden="true" />
+              <div>
+                <h2 className="font-editorial text-lg font-bold">
+                  Comprobante del 50 % recibido · Pendiente de validación en Administración
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed sm:text-sm">
+                  Recibimos tu comprobante por <strong>USD {project.deposit50.toFixed(2)}</strong>.
+                  Las etapas de producción (Etapa 4 a 11) se habilitarán automáticamente en cuanto
+                  el equipo valide tu transferencia bancaria en <code>/admin</code>.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TABLERO SUPERIOR DE CONTADORES 3 / 6 / 3 Y CANAL ÚNICO */}
         <section aria-label="Contadores de revisiones y límites" className="mb-8">
-          <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-4">
             <div>
               <p className="text-xs font-bold uppercase tracking-widest text-[#E93416]">
-                CÓDIGO DE PROYECTO: {project.code} · CLIENTE: {project.clientName}
+                CÓDIGO: {project.code} · AUTOR: {project.clientName}
               </p>
               <h1 className="font-editorial text-2xl font-bold text-[#07517A] sm:text-3xl">
-                Línea de Seguimiento y Contadores de Chances Restantes
+                Seguimiento Secuencial de tus 11 Etapas
               </h1>
             </div>
 
-            {/* Indicador del Canal Único Elegido (y el otro bloqueado) */}
             <div className="flex items-center gap-2 rounded-xl border border-[#07517A]/30 bg-white px-4 py-2.5 text-xs shadow-2xs">
               {project.correctionChannel === 'whatsapp' ? (
                 <>
-                  <MessageCircle className="h-4 w-4 text-[#28765A]" />
+                  <MessageCircle className="h-4 w-4 text-[#28765A]" aria-hidden="true" />
                   <span>
                     Canal Único Activo: <strong className="text-[#28765A]">WhatsApp</strong>
                   </span>
-                  <span className="ml-2 rounded bg-gray-200 px-2 py-0.5 text-[10px] font-bold text-gray-600">
+                  <span className="ml-2 rounded bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                     Email Bloqueado 🔒
                   </span>
                 </>
               ) : (
                 <>
-                  <Mail className="h-4 w-4 text-[#07517A]" />
+                  <Mail className="h-4 w-4 text-[#07517A]" aria-hidden="true" />
                   <span>
                     Canal Único Activo: <strong className="text-[#07517A]">Email Oficial</strong>
                   </span>
-                  <span className="ml-2 rounded bg-gray-200 px-2 py-0.5 text-[10px] font-bold text-gray-600">
+                  <span className="ml-2 rounded bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                     WhatsApp Bloqueado 🔒
                   </span>
                 </>
@@ -583,28 +933,22 @@ export default function MiProyectoPage() {
             </div>
           </div>
 
-          {/* 4 Tarjetas de Contadores Obligatorios */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-[#DCE4E4] bg-white p-4 shadow-2xs">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#526C7A]">
-                Rondas Etapa Seleccionada ({stageDef.code})
+                Rondas {stageDef.code}
               </span>
               <div className="mt-2 flex items-baseline justify-between">
                 <span className="font-editorial text-3xl font-bold text-[#07517A]">
                   {stageChancesLeft} / {stageState.maxRounds}
                 </span>
-                <span className="text-xs font-bold text-[#E93416]">
-                  Máx. 3 por etapa gral.
-                </span>
+                <span className="text-xs font-bold text-[#E93416]">Máx. 3 por etapa</span>
               </div>
-              <p className="mt-1 text-xs text-[#526C7A]">
-                Chances restantes en esta etapa específica.
-              </p>
             </div>
 
             <div className="rounded-xl border border-[#DCE4E4] bg-white p-4 shadow-2xs">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#526C7A]">
-                Digitación y Condición JPG ({entryCondObj.badge})
+                Digitación / JPG ({entryCondObj.badge})
               </span>
               <div className="mt-2 flex items-baseline justify-between">
                 <span className="font-editorial text-3xl font-bold text-[#07517A]">
@@ -612,14 +956,11 @@ export default function MiProyectoPage() {
                 </span>
                 <span className="text-xs font-bold text-[#28765A]">Hasta 6 correcciones</span>
               </div>
-              <p className="mt-1 text-xs text-[#526C7A]">
-                Bolsa especial para etapa de Digitación / OCR JPG.
-              </p>
             </div>
 
             <div className="rounded-xl border border-[#DCE4E4] bg-white p-4 shadow-2xs">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#526C7A]">
-                Correcciones Generales Diagramación
+                Diagramación General
               </span>
               <div className="mt-2 flex items-baseline justify-between">
                 <span className="font-editorial text-3xl font-bold text-[#07517A]">
@@ -627,9 +968,6 @@ export default function MiProyectoPage() {
                 </span>
                 <span className="text-xs font-bold text-[#07517A]">Hasta 3 generales</span>
               </div>
-              <p className="mt-1 text-xs text-[#526C7A]">
-                Chances globales de revisión de maquetación.
-              </p>
             </div>
 
             <div className="rounded-xl border border-[#DCE4E4] bg-white p-4 shadow-2xs">
@@ -644,24 +982,21 @@ export default function MiProyectoPage() {
                   Entregadas: {project.printedSamplesDelivered}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-[#526C7A]">
-                Hasta 3 muestras físicas impresas por proyecto.
-              </p>
             </div>
           </div>
         </section>
 
-        {/* Enlaces publicados por Admin (Flipbook / PDF de prueba / Estado de Portada) */}
+        {/* Enlaces rápidos (Portada, Flipbook, PDF) */}
         <section className="mb-8 grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="flex items-center justify-between rounded-xl border border-[#DCE4E4] bg-white p-4">
             <div>
               <span className="text-xs font-bold uppercase text-[#526C7A]">
-                Estado de la Portada (Candado Etapa 9)
+                Portada (Candado Etapa 9)
               </span>
               <p className="mt-1 text-sm font-bold text-[#07517A]">
                 {project.coverApproved
-                  ? '✓ Portada Aprobada por Admin (Etapa 9 Desbloqueada)'
-                  : '🔒 Portada en revisión (Etapa 9 Bloqueada)'}
+                  ? '✓ Portada Aprobada (Etapa 9 Libre)'
+                  : '🔒 Pendiente aprobación portada'}
               </p>
             </div>
             <span
@@ -672,11 +1007,9 @@ export default function MiProyectoPage() {
           </div>
 
           <div className="flex items-center justify-between rounded-xl border border-[#DCE4E4] bg-white p-4">
-            <div>
-              <span className="text-xs font-bold uppercase text-[#526C7A]">
-                Previsualización Flipbook Digital
-              </span>
-              <p className="mt-1 text-sm font-bold text-[#07517A] truncate max-w-[220px]">
+            <div className="min-w-0">
+              <span className="text-xs font-bold uppercase text-[#526C7A]">Flipbook Digital</span>
+              <p className="mt-1 truncate text-sm font-bold text-[#07517A]">
                 {project.flipbookUrl || 'Pendiente de publicación'}
               </p>
             </div>
@@ -685,30 +1018,28 @@ export default function MiProyectoPage() {
                 href={project.flipbookUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-lg bg-[#07517A] px-3 py-1.5 text-xs font-bold text-white"
+                className="ml-2 inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#07517A] px-3 py-1.5 text-xs font-bold text-white"
               >
-                Abrir Flip <ExternalLink className="h-3 w-3" />
+                Abrir Flip <ExternalLink className="h-3 w-3" aria-hidden="true" />
               </a>
             )}
           </div>
 
           <div className="flex items-center justify-between rounded-xl border border-[#DCE4E4] bg-white p-4">
             <div>
-              <span className="text-xs font-bold uppercase text-[#526C7A]">
-                PDF de Prueba / Revisión Actual
-              </span>
+              <span className="text-xs font-bold uppercase text-[#526C7A]">PDF de Revisión</span>
               <p className="mt-1 text-sm font-bold text-[#07517A]">
-                {project.proofPdfUrl ? 'PDF disponible para descarga' : 'En preparación'}
+                {project.proofPdfUrl ? 'PDF disponible' : 'En preparación'}
               </p>
             </div>
             {project.proofPdfUrl && (
               <a
-                href={project.proofPdfUrl}
+                href={withBasePath(project.proofPdfUrl)}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 rounded-lg bg-[#E93416] px-3 py-1.5 text-xs font-bold text-white"
               >
-                Ver PDF <FileText className="h-3 w-3" />
+                Ver PDF <FileText className="h-3 w-3" aria-hidden="true" />
               </a>
             )}
           </div>
@@ -724,20 +1055,20 @@ export default function MiProyectoPage() {
           </div>
         )}
 
-        {/* LAYOUT PRINCIPAL: 11 Etapas a la izquierda + Detalle e Interacción de Etapa a la derecha */}
+        {/* LAYOUT PRINCIPAL: 11 Etapas (izq) + Panel interactivo de la etapa (der) */}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-          {/* Barra lateral con las 11 Etapas */}
           <aside className="lg:col-span-4">
             <div className="rounded-2xl border border-[#DCE4E4] bg-white p-5 shadow-xs">
               <h2 className="text-xs font-bold uppercase tracking-widest text-[#526C7A]">
-                LAS 11 ETAPAS DE TU LIBRO
+                LAS 11 ETAPAS (PROHIBIDO SALTAR)
               </h2>
               <div className="mt-4 space-y-2">
                 {EDITORIAL_STAGES_11.map((st) => {
                   const stState = project.stages.find((s) => s.id === st.id);
+                  const status: StageStatus = stState?.status || 'locked';
+                  const meta = STAGE_STATUS_META[status];
                   const isSelected = selectedStageId === st.id;
-                  const isStage9Locked = st.id === 9 && !project.coverApproved;
-                  const left = stState ? Math.max(0, stState.maxRounds - stState.roundsUsed) : 3;
+                  const locked = !isStageUnlocked(project, st.id) || status === 'locked';
 
                   return (
                     <button
@@ -746,44 +1077,42 @@ export default function MiProyectoPage() {
                       onClick={() => {
                         setSelectedStageId(st.id);
                         setStatusBanner('');
+                        setShowStage4CorrectionForm(false);
                       }}
                       className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition ${
                         isSelected
                           ? 'border-[#E93416] bg-[#FFF5F2]'
-                          : stState?.status === 'completed'
+                          : status === 'approved'
                           ? 'border-[#DCE4E4] bg-[#F8FAF9]'
+                          : locked
+                          ? 'border-slate-200 bg-slate-50/75 opacity-75'
                           : 'border-transparent hover:bg-[#F7F4EE]'
                       }`}
                     >
                       <span
                         className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
-                          stState?.status === 'completed'
+                          status === 'approved'
                             ? 'bg-[#28765A] text-white'
+                            : locked
+                            ? 'bg-slate-200 text-slate-500'
                             : isSelected
                             ? 'bg-[#E93416] text-white'
-                            : 'border border-[#DCE4E4] bg-white text-[#526C7A]'
+                            : 'border border-[#07517A] bg-white text-[#07517A]'
                         }`}
                       >
-                        {stState?.status === 'completed' ? '✓' : st.id}
+                        {status === 'approved' ? '✓' : locked ? '🔒' : st.id}
                       </span>
 
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center justify-between gap-1">
-                          <span className="text-[11px] font-bold text-[#E93416]">
-                            {st.code}
-                          </span>
-                          <span className="rounded bg-[#F7F4EE] px-1.5 py-0.5 text-[10px] font-bold text-[#07517A]">
-                            {left}/{stState?.maxRounds || 3} rondas
+                          <span className="text-[11px] font-bold text-[#E93416]">{st.code}</span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${meta.bg} ${meta.text}`}
+                          >
+                            {meta.label}
                           </span>
                         </div>
-                        <p className="truncate text-xs font-bold text-[#07517A]">
-                          {st.title}
-                        </p>
-                        {isStage9Locked && (
-                          <span className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-[#A23A1F]">
-                            <Lock className="h-3 w-3" /> Requiere Portada Aprobada
-                          </span>
-                        )}
+                        <p className="truncate text-xs font-bold text-[#07517A]">{st.title}</p>
                       </div>
                     </button>
                   );
@@ -792,13 +1121,13 @@ export default function MiProyectoPage() {
             </div>
           </aside>
 
-          {/* Panel Central de la Etapa Seleccionada */}
+          {/* Panel de la Etapa Seleccionada */}
           <div className="space-y-6 lg:col-span-8">
             <div className="rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-8">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE4E4] pb-4">
                 <div>
                   <span className="text-xs font-bold uppercase tracking-widest text-[#E93416]">
-                    {stageDef.code} · TARIFA DE ETAPA: USD {stageState.customPrice.toFixed(2)}
+                    {stageDef.code} · TARIFA: USD {stageState.customPrice.toFixed(2)}
                   </span>
                   <h2 className="font-editorial mt-1 text-2xl font-bold text-[#07517A] sm:text-3xl">
                     {stageDef.title}
@@ -806,240 +1135,653 @@ export default function MiProyectoPage() {
                 </div>
 
                 <span
-                  className={`rounded-full px-3.5 py-1 text-xs font-bold uppercase ${
-                    stageState.status === 'completed'
-                      ? 'bg-[#E8F2ED] text-[#28765A]'
-                      : isStage9BlockedByCover
-                      ? 'bg-[#FFF2E9] text-[#A23A1F]'
-                      : 'bg-[#F0F6FA] text-[#07517A]'
-                  }`}
+                  className={`rounded-full border px-3.5 py-1 text-xs font-bold ${stageStatusMeta.bg} ${stageStatusMeta.text} ${stageStatusMeta.border}`}
                 >
-                  {stageState.status === 'completed'
-                    ? 'Etapa Aprobada'
-                    : isStage9BlockedByCover
-                    ? 'Bloqueada por Portada'
-                    : 'Etapa en Curso'}
+                  {stageStatusMeta.label}
                 </span>
               </div>
 
-              <p className="mt-4 text-sm leading-relaxed text-[#526C7A]">
-                {stageDef.description}
-              </p>
+              <p className="mt-4 text-sm leading-relaxed text-[#526C7A]">{stageDef.description}</p>
 
-              <div className="mt-4 rounded-xl border-l-4 border-[#E93416] bg-[#FFF8F5] p-4 text-sm">
-                <strong className="text-[#07517A]">Acción del Autor / Cliente:</strong>{' '}
-                <span className="text-[#193847]">{stageDef.clientAction}</span>
-              </div>
-
-              {/* REGLA OBLIGATORIA ETAPA 9: Bloqueada hasta que el Admin marque la portada como aprobada */}
-              {stageDef.id === 9 && (
-                <div
-                  className={`mt-6 rounded-xl border-2 p-5 ${
-                    project.coverApproved
-                      ? 'border-[#28765A] bg-[#E8F2ED]'
-                      : 'border-[#E93416] bg-[#FFF5F2]'
-                  }`}
-                >
-                  <div className="flex items-start gap-3">
-                    {project.coverApproved ? (
-                      <CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-[#28765A]" />
-                    ) : (
-                      <Lock className="mt-0.5 h-6 w-6 shrink-0 text-[#E93416]" />
-                    )}
-                    <div>
-                      <h3 className="font-bold text-[#07517A]">
-                        {project.coverApproved
-                          ? '✓ Portada Oficial Aprobada por Administración — Etapa 9 Habilitada'
-                          : 'CANDADO DE ETAPA 9: Segundo borrador físico bloqueado hasta aprobar portada'}
-                      </h3>
-                      <p className="mt-1 text-xs text-[#193847]">
-                        {project.coverApproved
-                          ? 'El Administrador ya marcó la portada como aprobada. Puedes revisar el Segundo Borrador Físico con su cubierta oficial.'
-                          : 'El Segundo Borrador Físico (Borrador 2) se imprime con la cubierta definitiva. Esta etapa permanece bloqueada hasta que el Admin marque la portada como aprobada en /admin.'}
-                      </p>
-                      {!project.coverApproved && (
-                        <Link
-                          href="/admin"
-                          className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-[#07517A] px-3.5 py-2 text-xs font-bold text-white"
-                        >
-                          Ir a /admin para aprobar portada (Demo) →
-                        </Link>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* REGLA OBLIGATORIA ETAPA 10: Frase de al menos 20 palabras completamente en MAYÚSCULAS antes de habilitar descarga */}
-              {stageDef.id === 10 && (
-                <div className="mt-6 rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-6">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-widest text-[#E93416]">
-                      ETAPA 10 · LIBERACIÓN DE ARCHIVO FINAL + ISBN ({project.isbnCode})
-                    </span>
-                    <span className="rounded bg-white px-2.5 py-1 text-xs font-bold text-[#07517A]">
-                      Palabras actuales: {stage10Validation.wordCount} / 20 mín.
-                    </span>
-                  </div>
-
+              {/* BLOQUEO SECUENCIAL ESTRICTO */}
+              {isStageLocked ? (
+                <div className="mt-6 rounded-2xl border-2 border-slate-300 bg-slate-50 p-6 text-center">
+                  <Lock className="mx-auto h-8 w-8 text-slate-500" aria-hidden="true" />
                   <h3 className="font-editorial mt-2 text-xl font-bold text-[#07517A]">
-                    Declaración Solemne de Aprobación en MAYÚSCULAS (Mínimo 20 palabras)
+                    Etapa {String(stageDef.id).padStart(2, '0')} Bloqueada por Secuencia Obligatoria
                   </h3>
-                  <p className="mt-1 text-xs text-[#193847]">
-                    Para habilitar la descarga del archivo final de impresión y registro ISBN,
-                    escribe una frase de <strong>al menos 20 palabras completamente en MAYÚSCULAS</strong>{' '}
-                    aprobando el contenido definitivo de tu obra.
+                  <p className="mt-1 text-xs text-[#526C7A] sm:text-sm">
+                    Para proteger el orden editorial, no es posible saltar etapas. Primero debe
+                    quedar en estado <strong>Aprobada</strong> la{' '}
+                    <strong>
+                      Etapa {String(blockingStage?.id || stageDef.id - 1).padStart(2, '0')} (
+                      {blockingStage?.title || 'etapa anterior'})
+                    </strong>
+                    .
                   </p>
-
-                  <div className="mt-3">
-                    <label htmlFor="uppercasePhraseInput" className="sr-only">
-                      Frase de aprobación de al menos 20 palabras en MAYÚSCULAS
-                    </label>
-                    <textarea
-                      id="uppercasePhraseInput"
-                      rows={3}
-                      value={uppercasePhraseInput}
-                      onChange={(e) => setUppercasePhraseInput(e.target.value)}
-                      placeholder="EJEMPLO: YO APRUEBO DE FORMA DEFINITIVA Y SOLEMNE TODO EL CONTENIDO INTERIOR Y LA CUBIERTA DE MI OBRA EDITORIAL PARA SU IMPRESIÓN FINAL CON REGISTRO ISBN OFICIAL"
-                      className="w-full rounded-xl border border-[#07517A] bg-white p-3.5 font-mono text-sm text-[#07517A]"
-                    />
-                  </div>
-
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                    <span
-                      className={`text-xs font-bold ${
-                        stage10Validation.isValid ? 'text-[#28765A]' : 'text-[#A23A1F]'
-                      }`}
-                    >
-                      {stage10Validation.reason}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setUppercasePhraseInput(
-                          'YO APRUEBO DE FORMA DEFINITIVA Y SOLEMNE TODO EL CONTENIDO INTERIOR Y LA CUBIERTA DE MI OBRA EDITORIAL PARA SU IMPRESIÓN FINAL CON REGISTRO ISBN OFICIAL EN GMDEI'
-                        )
-                      }
-                      className="text-xs font-bold text-[#07517A] underline hover:text-[#E93416]"
-                    >
-                      Insertar frase modelo de 28 palabras en MAYÚSCULAS
-                    </button>
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={handleSaveStage10Phrase}
-                      className="rounded-xl bg-[#07517A] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#07517A]/90"
-                    >
-                      Registrar Declaración en MAYÚSCULAS
-                    </button>
-
-                    {stage10Validation.isValid ? (
-                      <a
-                        href={withBasePath(project.finalFilesUrl || '/ATENEO_OCOENO_FINAL.pdf')}
-                        download={`ARTE_FINAL_${project.code}.pdf`}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#28765A] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#28765A]/90"
-                      >
-                        <Download className="h-4 w-4" />
-                        Descargar Archivo Final + ISBN ({project.isbnCode})
-                      </a>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-xl bg-gray-200 px-4 py-2.5 text-xs font-bold text-gray-600">
-                        <Lock className="h-3.5 w-3.5" />
-                        Descarga final bloqueada hasta cumplir las 20 palabras en MAYÚSCULAS
-                      </span>
-                    )}
-                  </div>
                 </div>
-              )}
-
-              {/* Área de Observaciones y Botones "Aprobar etapa" y "Pedir corrección" */}
-              <div className="mt-6 border-t border-[#DCE4E4] pt-6">
-                <label
-                  htmlFor="correctionNotes"
-                  className="block text-xs font-bold uppercase tracking-wider text-[#07517A]"
-                >
-                  Detalle de observaciones para esta ronda (se incluirá con el código [CODIGO | ETAPA | Ronda X/Y]):
-                </label>
-                <textarea
-                  id="correctionNotes"
-                  rows={3}
-                  disabled={isStage9BlockedByCover}
-                  value={correctionNotes}
-                  onChange={(e) => setCorrectionNotes(e.target.value)}
-                  placeholder="Describe las correcciones puntuales de esta etapa (página, párrafo, línea)..."
-                  className="mt-2 w-full rounded-xl border border-[#767676] bg-white p-3 text-sm disabled:bg-gray-100"
-                />
-
-                <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
-                  {/* BOTÓN DE CORRECCIÓN O SOLICITUD DE COTIZACIÓN EXTRA SI LLEGÓ A 0 CHANCES */}
-                  {!hasZeroChancesInApplicableLimit ? (
-                    <button
-                      type="button"
-                      disabled={isStage9BlockedByCover}
-                      onClick={handleRequestCorrection}
-                      className="inline-flex items-center gap-2 rounded-xl border-2 border-[#07517A] bg-white px-5 py-3 text-sm font-bold text-[#07517A] transition hover:bg-[#07517A] hover:text-white disabled:opacity-40"
-                    >
-                      {project.correctionChannel === 'whatsapp' ? (
-                        <MessageCircle className="h-4 w-4 text-[#28765A]" />
-                      ) : (
-                        <Mail className="h-4 w-4 text-[#07517A]" />
-                      )}
-                      Pedir corrección (-1 chance · Abrir{' '}
-                      {project.correctionChannel === 'whatsapp' ? 'WhatsApp' : 'Email'})
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleRequestExtraCostQuote}
-                      className="inline-flex items-center gap-2 rounded-xl border-2 border-[#E93416] bg-[#FFF5F2] px-5 py-3 text-sm font-bold text-[#E93416] transition hover:bg-[#E93416] hover:text-white"
-                    >
-                      <AlertTriangle className="h-4 w-4" />
-                      Solicitar cotización por costo extra (0 chances restantes)
-                    </button>
+              ) : (
+                <>
+                  {/* ARCHIVO ENVIADO POR ADMIN PARA ESTA ETAPA */}
+                  {stageState.deliverableUrl && (
+                    <div className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#07517A]/30 bg-[#F0F6FA] p-4">
+                      <div>
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-[#E93416]">
+                          ARCHIVO ENVIADO POR GMDEI PARA REVISIÓN
+                        </span>
+                        <p className="mt-0.5 text-sm font-bold text-[#07517A]">
+                          {stageState.deliverableName || `Entregable_${stageDef.code}.pdf`}
+                        </p>
+                        {stageState.deliverableNote && (
+                          <p className="mt-1 text-xs text-[#425B69]">
+                            {stageState.deliverableNote}
+                          </p>
+                        )}
+                      </div>
+                      <a
+                        href={withBasePath(stageState.deliverableUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90"
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" /> Abrir / Descargar Archivo
+                      </a>
+                    </div>
                   )}
 
-                  {/* BOTÓN APROBAR ETAPA */}
-                  <button
-                    type="button"
-                    disabled={isStage9BlockedByCover}
-                    onClick={handleApproveStage}
-                    className="inline-flex items-center gap-2 rounded-xl bg-[#E93416] px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#d12c10] disabled:opacity-40"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    Aprobar etapa {String(stageDef.id).padStart(2, '0')} →
-                  </button>
-                </div>
-              </div>
+                  {/* ETAPA 2 EN ANÁLISIS HUMANO */}
+                  {stageDef.id === 2 && stageState.status === 'pending_human_review' && (
+                    <div className="mt-6 rounded-2xl border-2 border-purple-300 bg-purple-50 p-5 text-xs text-purple-950 space-y-3">
+                      <p className="font-bold text-sm">
+                        Comparativa enviada al equipo humano de gmDEI:
+                      </p>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded-xl bg-white p-3 border border-purple-200">
+                          <p className="font-bold text-[#07517A]">Detectado automáticamente:</p>
+                          <p className="mt-1">
+                            {project.detectedSpecs.pages} págs · {project.detectedSpecs.images}{' '}
+                            img · {project.detectedSpecs.tables} tablas
+                          </p>
+                        </div>
+                        <div className="rounded-xl bg-white p-3 border border-purple-200">
+                          <p className="font-bold text-purple-800">Declarado por ti:</p>
+                          <p className="mt-1">
+                            {project.clientSpecs.pages} págs · {project.clientSpecs.images} img (+
+                            {project.clientSpecs.imagesToAdd} nuevas) · {project.clientSpecs.tables}{' '}
+                            tablas
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ETAPA 3: PENDIENTE DE PAGO O PENDIENTE DE VALIDACIÓN ADMIN */}
+                  {stageDef.id === 3 && !project.paymentValidated && (
+                    <div className="mt-6 rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-5 space-y-4">
+                      {project.paymentSubmittedAt ? (
+                        <div>
+                          <h3 className="font-editorial text-lg font-bold text-[#07517A]">
+                            Transferencia del 50 % (USD {project.deposit50.toFixed(2)}) en revisión
+                          </h3>
+                          <p className="mt-1 text-xs text-[#425B69]">
+                            Comprobante cargado: <strong>{project.paymentProofName}</strong> el{' '}
+                            {new Date(project.paymentSubmittedAt).toLocaleString('es-BO')}. En
+                            cuanto Administración lo valide en <code>/admin</code>, se desbloqueará
+                            la Etapa 4.
+                          </p>
+                        </div>
+                      ) : (
+                        <form onSubmit={handleSubmitStage3ProofFromPortal} className="space-y-3">
+                          <h3 className="font-editorial text-lg font-bold text-[#07517A]">
+                            ¡Etapa 2 aprobada! Registra tu depósito estricto del 50 % (USD{' '}
+                            {project.deposit50.toFixed(2)})
+                          </h3>
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div>
+                              <label
+                                htmlFor="portalDepositAmount"
+                                className="block text-xs font-bold text-[#07517A]"
+                              >
+                                Monto exacto transferido (USD) *
+                              </label>
+                              <input
+                                id="portalDepositAmount"
+                                type="text"
+                                inputMode="decimal"
+                                required
+                                value={portalDepositAmount}
+                                onChange={(e) => setPortalDepositAmount(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="portalProofFile"
+                                className="block text-xs font-bold text-[#07517A]"
+                              >
+                                Foto comprobante bancario *
+                              </label>
+                              <input
+                                id="portalProofFile"
+                                type="file"
+                                accept="image/*,.pdf"
+                                required
+                                onChange={(e) =>
+                                  setPortalProofFile(e.target.files?.[0] || null)
+                                }
+                                className="mt-1 w-full text-xs"
+                              />
+                            </div>
+                          </div>
+                          <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-[#193847]">
+                            <input
+                              type="checkbox"
+                              checked={portalStrict50Checked}
+                              onChange={(e) => setPortalStrict50Checked(e.target.checked)}
+                              className="h-4 w-4 accent-[#E93416]"
+                            />
+                            Confirmo el depósito estricto del 50 % (USD{' '}
+                            {project.deposit50.toFixed(2)}).
+                          </label>
+                          <button
+                            type="submit"
+                            disabled={isUploadingProof}
+                            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E93416] px-5 py-2.5 text-xs font-bold text-white"
+                          >
+                            <Upload className="h-4 w-4" aria-hidden="true" />
+                            {isUploadingProof
+                              ? 'Subiendo comprobante...'
+                              : 'Enviar Comprobante 50 % y Notificar a WhatsApp gmDEI'}
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ==========================================================
+                      ETAPA 4: APROBAR ARCHIVO O SOLICITAR CORRECCIONES GEOLOCALIZADAS
+                     ========================================================== */}
+                  {stageDef.id === 4 && stageState.status !== 'approved' && (
+                    <div className="mt-6 space-y-5 border-t border-[#DCE4E4] pt-6">
+                      {stageState.status === 'changes_requested' && (
+                        <div className="rounded-xl border border-[#E93416]/40 bg-[#FFF5F2] p-4 text-xs font-bold text-[#A23A1F]">
+                          ⏳ Correcciones enviadas al canal único ({project.correctionChannel.toUpperCase()}
+                          ). La Etapa 4 permanece en estado <strong>Pendiente de aprobación</strong>{' '}
+                          y la Etapa 5 seguirá bloqueada hasta que gmDEI suba la versión corregida y
+                          la apruebes.
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={stageState.status === 'changes_requested'}
+                          onClick={handleApproveStage}
+                          className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#28765A] px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#1e634b] disabled:opacity-45"
+                        >
+                          <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                          Aprobar archivo de Etapa 4 y avanzar a Etapa 5 →
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setShowStage4CorrectionForm((v) => !v)}
+                          className="inline-flex min-h-[48px] items-center gap-2 rounded-xl border-2 border-[#07517A] bg-white px-5 py-3 text-sm font-bold text-[#07517A] transition hover:bg-[#07517A] hover:text-white"
+                        >
+                          {project.correctionChannel === 'whatsapp' ? (
+                            <MessageCircle className="h-4 w-4 text-[#28765A]" aria-hidden="true" />
+                          ) : (
+                            <Mail className="h-4 w-4 text-[#07517A]" aria-hidden="true" />
+                          )}
+                          Solicitar correcciones
+                        </button>
+                      </div>
+
+                      {showStage4CorrectionForm && (
+                        <form
+                          onSubmit={handleSubmitStage4Corrections}
+                          className="space-y-4 rounded-2xl border-2 border-[#07517A]/30 bg-[#F8FAFC] p-5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h3 className="font-editorial text-lg font-bold text-[#07517A]">
+                                Formulario de Correcciones Geolocalizadas (Etapa 4)
+                              </h3>
+                              <p className="text-xs text-[#526C7A]">
+                                Indica para cada ajuste si está <strong>Antes</strong>,{' '}
+                                <strong>Después</strong> o <strong>Ambos</strong>, el número de
+                                página y tu nota. Se despachará automáticamente a tu canal único (
+                                {project.correctionChannel.toUpperCase()}).
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setStage4Items((prev) => [
+                                  ...prev,
+                                  {
+                                    id: `c-${Date.now()}-${prev.length}`,
+                                    position: 'Antes',
+                                    pageNumber: '',
+                                    note: '',
+                                  },
+                                ])
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#07517A] px-3 py-1.5 text-xs font-bold text-white"
+                            >
+                              <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Agregar otro ajuste
+                            </button>
+                          </div>
+
+                          <div className="space-y-3">
+                            {stage4Items.map((item, idx) => (
+                              <div
+                                key={item.id}
+                                className="grid grid-cols-1 gap-3 rounded-xl border border-[#DCE4E4] bg-white p-4 sm:grid-cols-12"
+                              >
+                                <div className="sm:col-span-4">
+                                  <label
+                                    htmlFor={`pos-${item.id}`}
+                                    className="block text-[11px] font-bold text-[#07517A]"
+                                  >
+                                    Ubicación (#{idx + 1}) *
+                                  </label>
+                                  <select
+                                    id={`pos-${item.id}`}
+                                    value={item.position}
+                                    onChange={(e) =>
+                                      setStage4Items((prev) =>
+                                        prev.map((row) =>
+                                          row.id === item.id
+                                            ? {
+                                                ...row,
+                                                position: e.target.value as
+                                                  | 'Antes'
+                                                  | 'Después'
+                                                  | 'Ambos',
+                                              }
+                                            : row
+                                        )
+                                      )
+                                    }
+                                    className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold"
+                                  >
+                                    <option value="Antes">Antes</option>
+                                    <option value="Después">Después</option>
+                                    <option value="Ambos">Ambos</option>
+                                  </select>
+                                </div>
+
+                                <div className="sm:col-span-3">
+                                  <label
+                                    htmlFor={`page-${item.id}`}
+                                    className="block text-[11px] font-bold text-[#07517A]"
+                                  >
+                                    N.º de página *
+                                  </label>
+                                  <input
+                                    id={`page-${item.id}`}
+                                    type="text"
+                                    required
+                                    value={item.pageNumber}
+                                    onChange={(e) =>
+                                      setStage4Items((prev) =>
+                                        prev.map((row) =>
+                                          row.id === item.id
+                                            ? { ...row, pageNumber: e.target.value }
+                                            : row
+                                        )
+                                      )
+                                    }
+                                    placeholder="Ej. 42"
+                                    className="mt-1 w-full rounded-lg border border-[#767676] px-2.5 py-2 text-xs font-bold"
+                                  />
+                                </div>
+
+                                <div className="sm:col-span-5">
+                                  <div className="flex items-center justify-between">
+                                    <label
+                                      htmlFor={`note-${item.id}`}
+                                      className="block text-[11px] font-bold text-[#07517A]"
+                                    >
+                                      Nota detallada de la corrección *
+                                    </label>
+                                    {stage4Items.length > 1 && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Eliminar ajuste ${idx + 1}`}
+                                        onClick={() =>
+                                          setStage4Items((prev) =>
+                                            prev.filter((row) => row.id !== item.id)
+                                          )
+                                        }
+                                        className="text-xs text-[#E93416] hover:underline"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                      </button>
+                                    )}
+                                  </div>
+                                  <textarea
+                                    id={`note-${item.id}`}
+                                    rows={2}
+                                    required
+                                    value={item.note}
+                                    onChange={(e) =>
+                                      setStage4Items((prev) =>
+                                        prev.map((row) =>
+                                          row.id === item.id
+                                            ? { ...row, note: e.target.value }
+                                            : row
+                                        )
+                                      )
+                                    }
+                                    placeholder="Describe el ajuste exacto..."
+                                    className="mt-1 w-full rounded-lg border border-[#767676] p-2 text-xs"
+                                  />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+
+                          <div className="flex justify-end">
+                            <button
+                              type="submit"
+                              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#E93416] px-6 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#c82a10]"
+                            >
+                              Guardar Correcciones y Enviar por{' '}
+                              {project.correctionChannel === 'whatsapp' ? 'WhatsApp' : 'Email'} →
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ==========================================================
+                      ETAPA 5: CALLOUT OBLIGATORIO DE METAMORFOSIS ANTES DE APROBAR
+                     ========================================================== */}
+                  {stageDef.id === 5 && (
+                    <div className="mt-6 space-y-5">
+                      <div
+                        role="note"
+                        className="rounded-2xl border-2 border-[#E93416] bg-[#FFF5F2] p-5 shadow-xs"
+                      >
+                        <div className="flex items-start gap-3">
+                          <ShieldAlert
+                            className="mt-0.5 h-6 w-6 shrink-0 text-[#E93416]"
+                            aria-hidden="true"
+                          />
+                          <div>
+                            <p className="text-xs font-bold uppercase tracking-widest text-[#C82A10]">
+                              AVISO OBLIGATORIO DE METAMORFOSIS EDITORIAL · ETAPA 5
+                            </p>
+                            <p className="mt-2 text-sm font-semibold leading-relaxed text-[#193847]">
+                              {STAGE5_METAMORPHOSIS_NOTICE}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {stageState.status === 'approved' && project.stage5ApprovedAt ? (
+                        <div className="rounded-xl border border-[#28765A] bg-[#E8F2ED] p-4 text-xs font-bold text-[#1E634B]">
+                          ✓ Documento de Etapa 5 aprobado explícitamente el{' '}
+                          {new Date(project.stage5ApprovedAt).toLocaleString('es-BO')}. Etapa 6
+                          desbloqueada.
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={handleApproveStage}
+                            className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-[#E93416] px-6 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#c82a10]"
+                          >
+                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                            Aprobar documento y desbloquear Etapa 6 →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ETAPA 9: CANDADO DE PORTADA APROBADA */}
+                  {stageDef.id === 9 && (
+                    <div
+                      className={`mt-6 rounded-xl border-2 p-5 ${
+                        project.coverApproved
+                          ? 'border-[#28765A] bg-[#E8F2ED]'
+                          : 'border-[#E93416] bg-[#FFF5F2]'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3">
+                        {project.coverApproved ? (
+                          <CheckCircle2
+                            className="mt-0.5 h-6 w-6 shrink-0 text-[#28765A]"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Lock
+                            className="mt-0.5 h-6 w-6 shrink-0 text-[#E93416]"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <div>
+                          <h3 className="font-bold text-[#07517A]">
+                            {project.coverApproved
+                              ? '✓ Portada Oficial Aprobada — Etapa 9 Habilitada'
+                              : 'CANDADO DE ETAPA 9: Bloqueada hasta aprobar portada'}
+                          </h3>
+                          <p className="mt-1 text-xs text-[#193847]">
+                            {project.coverApproved
+                              ? 'Administración ya aprobó la portada. Puedes revisar el Borrador 2 con cubierta oficial.'
+                              : 'El Segundo Borrador Físico permanece bloqueado hasta que el Admin marque la portada como aprobada en /admin.'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ETAPA 10: DECLARACIÓN SOLEMNE DE 20 PALABRAS EN MAYÚSCULAS */}
+                  {stageDef.id === 10 && (
+                    <div className="mt-6 rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-6">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold uppercase tracking-widest text-[#E93416]">
+                          ETAPA 10 · LIBERACIÓN DE ARCHIVO FINAL + ISBN ({project.isbnCode || 'En trámite'})
+                        </span>
+                        <span className="rounded bg-white px-2.5 py-1 text-xs font-bold text-[#07517A]">
+                          Palabras: {stage10Validation.wordCount} / 20 mín.
+                        </span>
+                      </div>
+
+                      <h3 className="font-editorial mt-2 text-xl font-bold text-[#07517A]">
+                        Declaración Solemne en MAYÚSCULAS (Mínimo 20 palabras)
+                      </h3>
+
+                      <div className="mt-3">
+                        <label htmlFor="uppercasePhraseInput" className="sr-only">
+                          Frase de aprobación de al menos 20 palabras en MAYÚSCULAS
+                        </label>
+                        <textarea
+                          id="uppercasePhraseInput"
+                          rows={3}
+                          value={uppercasePhraseInput}
+                          onChange={(e) => setUppercasePhraseInput(e.target.value)}
+                          placeholder="ESCRIBE AL MENOS 20 PALABRAS COMPLETAMENTE EN MAYÚSCULAS..."
+                          className="w-full rounded-xl border border-[#07517A] bg-white p-3.5 font-mono text-sm text-[#07517A]"
+                        />
+                      </div>
+
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <span
+                          className={`text-xs font-bold ${
+                            stage10Validation.isValid ? 'text-[#28765A]' : 'text-[#A23A1F]'
+                          }`}
+                        >
+                          {stage10Validation.reason}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setUppercasePhraseInput(
+                              'YO APRUEBO DE FORMA DEFINITIVA Y SOLEMNE TODO EL CONTENIDO INTERIOR Y LA CUBIERTA DE MI OBRA EDITORIAL PARA SU IMPRESIÓN FINAL CON REGISTRO ISBN OFICIAL EN GMDEI'
+                            )
+                          }
+                          className="text-xs font-bold text-[#07517A] underline hover:text-[#E93416]"
+                        >
+                          Insertar frase modelo (28 palabras)
+                        </button>
+                      </div>
+
+                      <div className="mt-4 flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={handleSaveStage10Phrase}
+                          className="rounded-xl bg-[#07517A] px-4 py-2.5 text-xs font-bold text-white"
+                        >
+                          Registrar Declaración en MAYÚSCULAS
+                        </button>
+
+                        {stage10Validation.isValid ? (
+                          <a
+                            href={withBasePath(project.finalFilesUrl || '/ATENEO_OCOENO_FINAL.pdf')}
+                            download={`ARTE_FINAL_${project.code}.pdf`}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[#28765A] px-5 py-2.5 text-xs font-bold text-white"
+                          >
+                            <Download className="h-4 w-4" aria-hidden="true" />
+                            Descargar Archivo Final + ISBN
+                          </a>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600">
+                            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                            Descarga bloqueada hasta cumplir 20 palabras en MAYÚSCULAS
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ETAPA 11: DESCARGA FINAL + ISBN */}
+                  {stageDef.id === 11 && (
+                    <div className="mt-6 rounded-2xl border-2 border-[#28765A] bg-[#E8F2ED] p-6 space-y-3">
+                      <h3 className="font-editorial text-xl font-bold text-[#1E634B]">
+                        Paquete Final de Imprenta + Registro ISBN ({project.isbnCode || 'Asignado'})
+                      </h3>
+                      <p className="text-xs text-[#193847]">
+                        Tus archivos finales ya están liberados. Al concluir la Etapa 11 se genera
+                        la Bitácora Final completa del proyecto en <code>/admin</code>.
+                      </p>
+                      <a
+                        href={withBasePath(project.finalFilesUrl || '/ATENEO_OCOENO_FINAL.pdf')}
+                        download={`PAQUETE_FINAL_IMPRENTA_${project.code}.pdf`}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-xs font-bold text-white"
+                      >
+                        <Download className="h-4 w-4" aria-hidden="true" />
+                        Descargar Paquete Maestro de Imprenta (PDF/X)
+                      </a>
+                    </div>
+                  )}
+
+                  {/* CONTROLES DE CORRECCIÓN Y APROBACIÓN ESTÁNDAR (Etapas 5 a 11) */}
+                  {stageDef.id >= 5 && stageState.status !== 'approved' && (
+                    <div className="mt-6 border-t border-[#DCE4E4] pt-6">
+                      <label
+                        htmlFor="correctionNotes"
+                        className="block text-xs font-bold uppercase tracking-wider text-[#07517A]"
+                      >
+                        Observaciones para esta ronda (se despachará a tu canal único{' '}
+                        {project.correctionChannel.toUpperCase()}):
+                      </label>
+                      <textarea
+                        id="correctionNotes"
+                        rows={3}
+                        disabled={isStage9BlockedByCover}
+                        value={correctionNotes}
+                        onChange={(e) => setCorrectionNotes(e.target.value)}
+                        placeholder="Describe las correcciones puntuales de esta etapa..."
+                        className="mt-2 w-full rounded-xl border border-[#767676] bg-white p-3 text-sm disabled:bg-slate-100"
+                      />
+
+                      <div className="mt-5 flex flex-wrap items-center justify-between gap-4">
+                        {!hasZeroChancesInApplicableLimit ? (
+                          <button
+                            type="button"
+                            disabled={isStage9BlockedByCover}
+                            onClick={handleRequestStandardCorrection}
+                            className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border-2 border-[#07517A] bg-white px-5 py-2.5 text-sm font-bold text-[#07517A] transition hover:bg-[#07517A] hover:text-white disabled:opacity-40"
+                          >
+                            {project.correctionChannel === 'whatsapp' ? (
+                              <MessageCircle className="h-4 w-4 text-[#28765A]" aria-hidden="true" />
+                            ) : (
+                              <Mail className="h-4 w-4 text-[#07517A]" aria-hidden="true" />
+                            )}
+                            Pedir corrección (-1 chance)
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={handleRequestExtraCostQuote}
+                            className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border-2 border-[#E93416] bg-[#FFF5F2] px-5 py-2.5 text-sm font-bold text-[#E93416] transition hover:bg-[#E93416] hover:text-white"
+                          >
+                            <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                            Solicitar cotización por costo extra (0 chances)
+                          </button>
+                        )}
+
+                        {stageDef.id >= 6 && (
+                          <button
+                            type="button"
+                            disabled={isStage9BlockedByCover}
+                            onClick={handleApproveStage}
+                            className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#E93416] px-6 py-2.5 text-sm font-bold text-white shadow-sm transition hover:bg-[#c82a10] disabled:opacity-40"
+                          >
+                            <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                            {stageDef.id === 11
+                              ? 'Confirmar Cierre del Proyecto (Etapa 11) ✓'
+                              : `Aprobar etapa ${String(stageDef.id).padStart(2, '0')} →`}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {stageState.status === 'approved' && (
+                    <div className="mt-6 rounded-xl border border-[#28765A]/40 bg-[#E8F2ED] p-4 text-xs font-bold text-[#1E634B]">
+                      ✓ Etapa {String(stageDef.id).padStart(2, '0')} aprobada
+                      {stageState.approvedAt
+                        ? ` el ${new Date(stageState.approvedAt).toLocaleString('es-BO')}`
+                        : ''}
+                      {stageState.approvedBy ? ` por ${stageState.approvedBy}` : ''}.
+                    </div>
+                  )}
+                </>
+              )}
             </div>
 
-            {/* Historial de Códigos de Ronda Generados [CODIGO | ETAPA | Ronda X/Y] y Adendas */}
+            {/* Historial de Auditoría de esta Etapa y Adendas */}
             <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
               <div className="rounded-2xl border border-[#DCE4E4] bg-white p-6">
                 <h3 className="text-xs font-bold uppercase tracking-widest text-[#07517A]">
-                  Historial de Rondas Emitidas
+                  Historial Cronológico de {stageDef.code}
                 </h3>
-                {project.logs.length === 0 ? (
+                {stageAuditHistory.length === 0 ? (
                   <p className="mt-3 text-xs text-[#526C7A]">
-                    Aún no has solicitado rondas de corrección en este proyecto.
+                    Sin movimientos registrados aún en esta etapa.
                   </p>
                 ) : (
                   <ul className="mt-3 space-y-2.5 text-xs">
-                    {project.logs.map((log) => (
+                    {stageAuditHistory.map((log) => (
                       <li
                         key={log.id}
                         className="rounded-lg border border-[#DCE4E4] bg-[#F7F4EE] p-3"
                       >
-                        <span className="block font-mono font-bold text-[#07517A]">
-                          {log.roundCode}
-                        </span>
-                        <span className="mt-1 block text-[#193847]">{log.notes}</span>
-                        <span className="mt-1 block text-[10px] text-[#526C7A]">
-                          Canal: {log.channel.toUpperCase()} ·{' '}
-                          {new Date(log.createdAt).toLocaleString('es-BO')}
-                        </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] font-bold uppercase text-[#E93416]">
+                            {log.actorRole} · {log.eventType}
+                          </span>
+                          <span className="text-[10px] text-[#526C7A]">
+                            {new Date(log.createdAt).toLocaleString('es-BO')}
+                          </span>
+                        </div>
+                        <p className="mt-1 whitespace-pre-line text-[#193847]">{log.notes}</p>
                       </li>
                     ))}
                   </ul>
@@ -1048,7 +1790,7 @@ export default function MiProyectoPage() {
 
               <div className="rounded-2xl border border-[#DCE4E4] bg-white p-6">
                 <h3 className="text-xs font-bold uppercase tracking-widest text-[#07517A]">
-                  Adendas y Solicitudes por Costo Extra
+                  Adendas y Rondas Extra
                 </h3>
                 {project.addendums.length === 0 ? (
                   <p className="mt-3 text-xs text-[#526C7A]">
@@ -1062,19 +1804,17 @@ export default function MiProyectoPage() {
                         className="rounded-lg border border-[#DCE4E4] bg-[#F7F4EE] p-3"
                       >
                         <div className="flex items-center justify-between">
-                          <strong className="text-[#07517A]">
-                            USD {add.amount.toFixed(2)}
-                          </strong>
+                          <strong className="text-[#07517A]">USD {add.amount.toFixed(2)}</strong>
                           <span
                             className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
                               add.status === 'approved_paid'
-                                ? 'bg-[#E8F2ED] text-[#28765A]'
+                                ? 'bg-[#E8F2ED] text-[#1E634B]'
                                 : 'bg-[#FFF2E9] text-[#A23A1F]'
                             }`}
                           >
                             {add.status === 'approved_paid'
-                              ? 'Aprobada por Admin (+Chances)'
-                              : 'Pendiente de Aprobación Admin'}
+                              ? 'Aprobada (+1 Chance)'
+                              : 'Pendiente Admin'}
                           </span>
                         </div>
                         <p className="mt-1 text-[#193847]">{add.description}</p>

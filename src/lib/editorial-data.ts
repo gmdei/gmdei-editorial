@@ -8,6 +8,85 @@ export type EntryConditionId =
 
 export type CorrectionChannel = 'whatsapp' | 'email';
 
+export type StageStatus =
+  | 'locked'
+  | 'in_progress'
+  | 'pending_client_approval'
+  | 'changes_requested'
+  | 'pending_human_review'
+  | 'approved';
+
+export type ProjectOverallStatus =
+  | 'active'
+  | 'pending_human_review'
+  | 'pending_payment_validation'
+  | 'completed';
+
+export type StageAuditEventType =
+  | 'file_sent'
+  | 'discrepancy_detected'
+  | 'human_review_approved'
+  | 'payment_submitted'
+  | 'payment_validated'
+  | 'correction_requested'
+  | 'version_resent'
+  | 'stage_approved'
+  | 'cover_approved'
+  | 'sample_delivered'
+  | 'stage10_declaration'
+  | 'project_closed';
+
+export interface ProjectSpecsSnapshot {
+  fileName?: string;
+  fileType?: string;
+  entryCondition: EntryConditionId;
+  pages: number;
+  images: number;
+  wantsImageEditing: boolean;
+  imagesToAdd: number;
+  tables: number;
+  tableSpecifications: string;
+  bookSize: string;
+  clientNotes?: string;
+}
+
+export interface Stage4GeolocatedCorrectionItem {
+  id: string;
+  position: 'Antes' | 'Después' | 'Ambos';
+  pageNumber: string;
+  note: string;
+}
+
+export interface Stage4CorrectionSubmission {
+  id: string;
+  roundCode: string;
+  items: Stage4GeolocatedCorrectionItem[];
+  channel: CorrectionChannel;
+  createdAt: string;
+}
+
+export interface StageDeliverableFile {
+  id: string;
+  stageId: number;
+  fileName: string;
+  fileUrl: string;
+  note?: string;
+  sentBy: 'admin' | 'client';
+  sentAt: string;
+}
+
+export interface StageAuditLog {
+  id: string;
+  stageNumber: number;
+  actorRole: 'admin' | 'client' | 'system';
+  actorName: string;
+  eventType: StageAuditEventType;
+  notes: string;
+  evidenceUrl?: string;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface EntryConditionOption {
   id: EntryConditionId;
   badge: string;
@@ -37,6 +116,11 @@ export interface PricingSettings {
   email_official: string;
 }
 
+export interface AgentQuickReply {
+  label: string;
+  response: string;
+}
+
 export interface EditorialStageDefinition {
   id: number;
   code: string;
@@ -44,6 +128,9 @@ export interface EditorialStageDefinition {
   subtitle: string;
   owner: 'cliente' | 'gmdei' | 'compartido';
   description: string;
+  protectiveRule: string;
+  agentQuestion: string;
+  agentReplies: AgentQuickReply[];
   deliverable: string;
   clientAction: string;
   maxRoundsDefault: number;
@@ -59,12 +146,18 @@ export interface EditorialStageDefinition {
 export interface ProjectStageState {
   id: number;
   title: string;
-  status: 'completed' | 'current' | 'locked';
+  status: StageStatus;
   roundsUsed: number;
   maxRounds: number;
   customPrice: number;
   approvedAt?: string;
+  approvedBy?: string;
   lastRoundCode?: string;
+  deliverableUrl?: string;
+  deliverableName?: string;
+  deliverableNote?: string;
+  lastAdminSentAt?: string;
+  clientFeedbackSummary?: string;
 }
 
 export interface ExtraAddendum {
@@ -86,6 +179,7 @@ export interface CorrectionLogItem {
   roundCode: string; // [CODIGO | ETAPA | Ronda X/Y]
   channel: CorrectionChannel;
   notes: string;
+  structuredItems?: Stage4GeolocatedCorrectionItem[];
   createdAt: string;
 }
 
@@ -96,7 +190,7 @@ export interface EditorialProject {
   clientName: string;
   clientEmail: string;
   clientPhone: string;
-  clientPasswordPlain?: string; // Mostrado al crear el usuario para que el cliente pueda ingresar
+  clientPasswordPlain?: string;
   bookTitle: string;
   bookSize: string;
   entryCondition: EntryConditionId;
@@ -107,15 +201,27 @@ export interface EditorialProject {
   imagesToAdd: number;
   detectedTables: number;
   tableSpecifications: string;
+  // Etapa 1 & 2: Specs detectadas vs declaradas
+  detectedSpecs: ProjectSpecsSnapshot;
+  clientSpecs: ProjectSpecsSnapshot;
+  specsMatch: boolean;
+  projectStatus: ProjectOverallStatus;
   correctionChannel: CorrectionChannel;
   totalCost: number;
   deposit50: number;
   depositPaid: boolean;
   balancePaid: boolean;
+  // Etapa 3: Comprobante estricto 50%
+  paymentAmountReported?: number;
+  paymentProofUrl?: string;
+  paymentProofName?: string;
+  paymentSubmittedAt?: string;
+  paymentValidated: boolean;
+  paymentValidatedAt?: string;
   signatureDataUrl: string;
   signedAt: string;
   currentStage: number;
-  // Contadores globales visibles
+  // Contadores globales visibles (3 / 6 / 3)
   digitacionJpgChancesLeft: number;
   digitacionJpgChancesMax: number;
   generalDiagramChancesLeft: number;
@@ -123,7 +229,12 @@ export interface EditorialProject {
   printedSamplesLeft: number;
   printedSamplesMax: number;
   printedSamplesDelivered: number;
-  // Controles de etapa 9 y 10 y enlaces Admin
+  // Etapa 4 y Etapa 5
+  stage4FileUrl?: string;
+  stage4FileName?: string;
+  stage4Corrections: Stage4CorrectionSubmission[];
+  stage5ApprovedAt?: string;
+  // Controles de etapa 9, 10 y 11 + enlaces Admin
   coverApproved: boolean;
   coverPreviewUrl: string;
   flipbookUrl: string;
@@ -132,12 +243,59 @@ export interface EditorialProject {
   isbnCode: string;
   stage10UppercaseApproval: string;
   stage10ApprovedAt?: string;
+  finalLogbookGeneratedAt?: string;
   stages: ProjectStageState[];
   addendums: ExtraAddendum[];
   logs: CorrectionLogItem[];
+  auditLogs: StageAuditLog[];
   createdAt: string;
   updatedAt: string;
 }
+
+export const STAGE_STATUS_META: Record<
+  StageStatus,
+  { label: string; bg: string; text: string; border: string }
+> = {
+  locked: {
+    label: 'Bloqueada',
+    bg: 'bg-slate-100',
+    text: 'text-slate-600',
+    border: 'border-slate-300',
+  },
+  in_progress: {
+    label: 'En curso',
+    bg: 'bg-[#F0F6FA]',
+    text: 'text-[#07517A]',
+    border: 'border-[#07517A]/35',
+  },
+  pending_client_approval: {
+    label: 'Pendiente de aprobación del cliente',
+    bg: 'bg-amber-50',
+    text: 'text-amber-800',
+    border: 'border-amber-300',
+  },
+  changes_requested: {
+    label: 'Correcciones solicitadas',
+    bg: 'bg-[#FFF5F2]',
+    text: 'text-[#C82A10]',
+    border: 'border-[#E93416]/45',
+  },
+  pending_human_review: {
+    label: 'En análisis por el equipo humano de gmDEI',
+    bg: 'bg-purple-50',
+    text: 'text-purple-800',
+    border: 'border-purple-300',
+  },
+  approved: {
+    label: 'Aprobada',
+    bg: 'bg-[#E8F2ED]',
+    text: 'text-[#1E634B]',
+    border: 'border-[#28765A]/45',
+  },
+};
+
+export const STAGE5_METAMORPHOSIS_NOTICE =
+  'Importante · Antes de aprobar este documento: Tu archivo ha pasado por una nueva metamorfosis en su preparación editorial. Te pedimos realizar un análisis acucioso del contenido para verificar que todo esté intacto y exacto antes de avanzar a la siguiente etapa.';
 
 export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   base_rate_per_page: 3.5,
@@ -158,7 +316,6 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
 
 /**
  * Escalera de prerrequisitos hasta llegar a Word listo para estilado
- * Exactamente con las 6 condiciones de entrada obligatorias:
  */
 export const ENTRY_CONDITIONS_LADDER: EntryConditionOption[] = [
   {
@@ -255,178 +412,344 @@ export const ENTRY_CONDITIONS_LADDER: EntryConditionOption[] = [
 
 /**
  * Las 11 Etapas Oficiales del Viaje del Libro en gmDEI Editorial
+ * (Actualizadas con Modo Agente cercano y reglas protectoras de Etapas 1 a 11)
  */
 export const EDITORIAL_STAGES_11: EditorialStageDefinition[] = [
   {
     id: 1,
     code: 'ETAPA 01',
-    title: 'Recepción y Diagnóstico del Original',
-    subtitle: 'Escalera de prerrequisitos (0 a +4) y análisis estructural de páginas, imágenes y tablas.',
+    title: 'Detección Automática y Confirmación del Original',
+    subtitle: 'Auditamos formato, páginas, tablas e imágenes y confirmamos contigo cada detalle.',
     owner: 'cliente',
     description:
-      'Recibimos tu obra en cualquiera de las 6 condiciones de entrada (desde Manuscrito o JPG hasta Word listo +4) y auditamos tablas, imágenes y extensión.',
-    deliverable: 'Ficha técnica de ingreso y ruta de prerrequisitos',
-    clientAction: 'Confirmar que el documento e inventario de imágenes/tablas corresponden al proyecto.',
+      'Subes tu manuscrito (.docx, .pdf o entrada manual) y nuestro analizador lee su estructura en segundos. Luego confirmas si los datos detectados coinciden exactamente con tu obra o nos indicas las características reales.',
+    protectiveRule:
+      'Protege tu presupuesto: confirmar el inventario real de tablas e imágenes desde el minuto uno evita recotizaciones inesperadas a mitad del camino.',
+    agentQuestion: '¿En qué estado tienes hoy el archivo de tu libro?',
+    agentReplies: [
+      {
+        label: 'Ya lo tengo en Word (.docx)',
+        response:
+          '¡Excelente punto de partida! Entras en la ruta +4 (la más económica y rápida) y en el cotizador verás tu diagnóstico al instante.',
+      },
+      {
+        label: 'Está en PDF, fotos JPG o manuscrito',
+        response:
+          '¡No te preocupes! Nuestra escalera editorial nivela cualquier formato paso a paso hasta Word limpio, cuidando cada palabra de tu obra.',
+      },
+    ],
+    deliverable: 'Ficha técnica detectada y confirmada por el autor',
+    clientAction: 'Confirmar si los datos detectados automáticamente coinciden con tu proyecto.',
     maxRoundsDefault: 3,
     defaultStagePrice: 40,
-    videoUrl: '/videos/audio-libro.mp4',
-    videoBadge: '01 · Recepción & Voz del Autor',
+    videoUrl: '/videos/word.mp4',
+    videoBadge: '01 · Diagnóstico & Confirmación',
   },
   {
     id: 2,
     code: 'ETAPA 02',
-    title: 'Cotización, Contrato Firmado y Anticipo 50 %',
-    subtitle: 'Definición de formato, canal único de correcciones, firma en pantalla y depósito inicial.',
+    title: 'Definición de Ruta y Revisión Humana de Respaldo',
+    subtitle: 'Trazamos tu escalera de pre-requisitos; si algo no coincide, nuestro equipo lo revisa por ti.',
     owner: 'compartido',
     description:
-      'Establecemos el tamaño del libro, sellamos el contrato PDF con firma electrónica en pantalla y con el anticipo del 50 % ponemos en marcha el taller editorial.',
-    deliverable: 'Contrato PDF estampado con firma digital y recibo de anticipo 50 %',
-    clientAction: 'Revisar y aprobar el presupuesto firmado y el formato del libro.',
+      'Con tu confirmación de la Etapa 1 construimos tu ruta exacta de etapas. Si detectamos una diferencia entre el análisis automático y lo que declaraste, pausamos amablemente el avance para que un editor humano revise tu archivo personalmente.',
+    protectiveRule:
+      'Protege tu tranquilidad: nunca te cobramos por un cálculo automático dudoso. Si hay discrepancia, el equipo humano de gmDEI verifica tu obra antes de cotizar.',
+    agentQuestion: '¿Qué prefieres si un archivo tiene tablas complejas o detalles especiales?',
+    agentReplies: [
+      {
+        label: 'Que un editor humano lo revise primero',
+        response:
+          '¡Totalmente de acuerdo! Por eso, ante cualquier discrepancia en la Etapa 1, activamos automáticamente el análisis humano en gmDEI para blindar tu inversión.',
+      },
+      {
+        label: 'Si todo coincide, quiero cotizar ya',
+        response:
+          '¡Así será! Cuando tus datos coinciden al 100 %, pasas directo a la cotización y firma electrónica en cuestión de segundos.',
+      },
+    ],
+    deliverable: 'Ruta de producción editorial validada (automática o revisión humana)',
+    clientAction: 'Validar la ruta de etapas o esperar la validación humana si hubo discrepancia.',
     maxRoundsDefault: 3,
     defaultStagePrice: 0,
     videoUrl: '/videos/ebook.mp4',
-    videoBadge: '02 · Contrato Digital & Formato',
+    videoBadge: '02 · Ruta Editorial & Revisión Humana',
   },
   {
     id: 3,
     code: 'ETAPA 03',
-    title: 'Nivelación a Word Listo (+4): Digitación, OCR o Compilación',
-    subtitle: 'Transformación del material de entrada hasta obtener un archivo Word limpio y unificado.',
-    owner: 'gmdei',
+    title: 'Cotización PDF Firmada y Confirmación del 50 %',
+    subtitle: 'Firma electrónica en pantalla, depósito estricto del 50 % y envío de comprobante.',
+    owner: 'compartido',
     description:
-      'Ejecutamos la escalera de prerrequisitos según tu condición de entrada (digitación completa, organización + OCR, compilación de sueltos o conversión de PDF) con hasta 6 correcciones en condición Manuscrito/JPG.',
-    deliverable: 'Documento Word maestro nivel +4 listo para estilado',
-    clientAction: 'Revisar el texto base compilado/digitado y validar que no falten secciones.',
+      'Emitimos tu contrato-cotización en PDF con tu firma electrónica estampada y canal único de correcciones. Para activar la producción, registras el comprobante del depósito exacto del 50 % que se notifica a gmDEI y se valida en Administración.',
+    protectiveRule:
+      'Protege tu calendario y compromiso: el contrato firmado y el comprobante verificado del 50 % reservan formalmente a tu equipo de diagramación.',
+    agentQuestion: '¿Por qué canal prefieres centralizar tus correcciones?',
+    agentReplies: [
+      {
+        label: 'Por WhatsApp exclusivo',
+        response:
+          '¡Perfecto! Al elegir WhatsApp como tu canal único, bloqueamos el correo para evitar que alguna observación importante se pierda en hilos dispersos.',
+      },
+      {
+        label: 'Por Correo Electrónico exclusivo',
+        response:
+          '¡Gran elección! Todas tus rondas quedarán documentadas por correo con código trazable y sin mensajes divididos en otro canal.',
+      },
+    ],
+    deliverable: 'Contrato PDF firmado + Validación del anticipo 50 %',
+    clientAction: 'Firmar el contrato PDF, cargar la foto de transferencia del 50 % y esperar validación.',
     maxRoundsDefault: 6,
     usesDigitacionJpgPool: true,
     defaultStagePrice: 120,
     videoUrl: '/videos/jotapege.mp4',
-    videoBadge: '03 · Nivelación JPG / OCR / Digitación',
+    videoBadge: '03 · Contrato PDF & Anticipo 50 %',
   },
   {
     id: 4,
     code: 'ETAPA 04',
-    title: 'Preparación Editorial y Jerarquía Tipográfica',
-    subtitle: 'Estudio de niveles de titulación, citas, notas al pie, tablas e imágenes.',
-    owner: 'gmdei',
+    title: 'Preparación del Archivo y Correcciones Geolocalizadas',
+    subtitle: 'Revisas el archivo preparado y, si pides ajustes, indicas Antes/Después y página exacta.',
+    owner: 'compartido',
     description:
-      'Preparamos el original para la maquetación: limpiamos estilos residuales, estructuramos la jerarquía de títulos, subtítulos, folios, tablas y tratamiento de imágenes.',
-    deliverable: 'Matriz de estilos y jerarquía textual aprobada',
-    clientAction: 'Confirmar la estructura de capítulos y criterios de tablas/imágenes.',
+      'Desde nuestro taller subimos el archivo preparado a tu portal privado. Puedes aprobarlo al instante o solicitar correcciones precisas indicando ubicación (Antes, Después o Ambos), número de página y tu nota, despachándose automáticamente a tu canal único.',
+    protectiveRule:
+      'Protege la exactitud del texto: geolocalizar cada corrección (Antes/Después + página) evita malentendidos y no deja avanzar a la Etapa 5 hasta tu aprobación explícita.',
+    agentQuestion: '¿Te gusta poder marcar página y ubicación exacta en tus ajustes?',
+    agentReplies: [
+      {
+        label: 'Sí, así no se escapa ningún detalle',
+        response:
+          '¡Exacto! Cada nota queda registrada en tu historial de etapa y el diagrama solo avanza cuando tú confirmas que está impecable.',
+      },
+      {
+        label: '¿Y si necesito una segunda revisión?',
+        response:
+          'El archivo va y vuelve entre tu portal y nuestro taller dentro de tus rondas incluidas hasta lograr tu aprobación total en esta etapa.',
+      },
+    ],
+    deliverable: 'Archivo preparado y aprobado sin correcciones pendientes',
+    clientAction: 'Aprobar el archivo de Etapa 4 o enviar correcciones estructuradas (Antes/Después/Página).',
     maxRoundsDefault: 3,
     defaultStagePrice: 75,
-    videoUrl: '/videos/word.mp4',
-    videoBadge: '04 · Word Listo (+4) & Jerarquía',
+    videoUrl: '/videos/audio-libro.mp4',
+    videoBadge: '04 · Revisión & Correcciones Exactas',
   },
   {
     id: 5,
     code: 'ETAPA 05',
-    title: 'Diagramación y Previsualización Estética',
-    subtitle: 'Maquetación de pliegos y muestra visual de tipografías, márgenes y caja tipográfica.',
+    title: 'Aprobación tras Nueva Metamorfosis Editorial',
+    subtitle: 'Maquetación de pliegos y verificación acuciosa tras la transformación tipográfica.',
     owner: 'cliente',
     description:
-      'Maquetamos el documento y enviamos una previsualización estética (tipos de letra, tamaños, márgenes y ritmo de página). Es una validación puramente estética antes de abrir las rondas de corrección.',
-    deliverable: 'Muestra estética de diseño interior (InDesign / Pliegos)',
-    clientAction: 'Revisar y aprobar la propuesta estética de tipografías, márgenes y estilos.',
+      'Tu manuscrito atraviesa una nueva metamorfosis al pasar a maquetación editorial (tipografías, márgenes, folios y caja). Antes de aprobar, te pedimos un análisis acucioso para confirmar que todo el contenido está intacto y exacto.',
+    protectiveRule:
+      'Protege la integridad de tu obra: verificar párrafo por párrafo tras esta metamorfosis garantiza que nada se haya movido o alterado antes del Flipbook y pruebas.',
+    agentQuestion: '¿Sabías que maquetar transforma el flujo visual de cada página?',
+    agentReplies: [
+      {
+        label: 'Sí, quiero revisarlo con lupa',
+        response:
+          '¡Esa es la actitud ideal! En la Etapa 5 te recordaremos revisar todo con calma y registraremos fecha y hora de tu aprobación explícita.',
+      },
+      {
+        label: 'Me da calma tener esta verificación',
+        response:
+          '¡Para eso estamos! Nada salta a la siguiente fase sin que tú confirmes que el contenido está íntegro y exacto.',
+      },
+    ],
+    deliverable: 'Documento maquetado tras metamorfosis aprobado con marca de tiempo',
+    clientAction: 'Realizar análisis acucioso y aprobar explícitamente el documento de Etapa 5.',
     maxRoundsDefault: 3,
     defaultStagePrice: 160,
     videoUrl: '/videos/indesing.mp4',
-    videoBadge: '05 · Maquetación en InDesign',
+    videoBadge: '05 · Metamorfosis en InDesign',
   },
   {
     id: 6,
     code: 'ETAPA 06',
-    title: 'PDF de Corrección Digital y Rondas de Revisión',
-    subtitle: 'Revisión sobre PDF maquetado a través del canal único elegido (WhatsApp o Email).',
+    title: 'PDF de Corrección Digital (Hasta 3 Rondas)',
+    subtitle: 'Revisión sobre PDF maquetado con código trazable y contadores claros (3/6/3).',
     owner: 'cliente',
     description:
-      'Recibes el PDF completo para corrección. Envías tus observaciones exclusivamente por el canal único elegido con código trazable [CODIGO | ETAPA | Ronda X/Y].',
-    deliverable: 'PDF de corrección numerado línea por línea',
-    clientAction: 'Revisar el PDF o enviar observaciones con tu código de ronda por el canal oficial.',
+      'Recibes el PDF completo maquetado para corrección fina. Dispones de hasta 3 rondas ordenadas de revisión digital enviadas exclusivamente por tu canal único con código [CODIGO | ETAPA | Ronda X/Y].',
+    protectiveRule:
+      'Protege tus tiempos de entrega: agrupar ajustes en hasta 3 rondas claras acelera el cierre y mantiene el presupuesto 100 % predecible.',
+    agentQuestion: '¿Te resulta útil ver en pantalla cuántas rondas te quedan disponibles?',
+    agentReplies: [
+      {
+        label: 'Sí, me ayuda a organizar mis lecturas',
+        response:
+          '¡Genial! Tu portal muestra siempre los contadores 3/6/3 en vivo para que tengas el control total de cada ronda.',
+      },
+      {
+        label: '¿Y si luego necesito una ronda extra?',
+        response:
+          'Si llegas a 0 rondas incluidas, siempre puedes solicitar una adenda transparente con tarifa visible desde tu portal.',
+      },
+    ],
+    deliverable: 'PDF de corrección maquetado y revisado',
+    clientAction: 'Revisar el PDF maquetado o enviar observaciones por tu canal único.',
     maxRoundsDefault: 3,
     usesGeneralDiagramPool: true,
     defaultStagePrice: 110,
     videoUrl: '/videos/pdf.mp4',
-    videoBadge: '06 · PDF Interactivo de Corrección',
+    videoBadge: '06 · PDF de Corrección (3 Rondas)',
   },
   {
     id: 7,
     code: 'ETAPA 07',
-    title: 'Ejecución de Correcciones y Propuesta de Cubierta',
-    subtitle: 'Aplicación de ajustes en tripa interior y entrega del diseño de portada/contraportada.',
+    title: 'Flipbook Interactivo y Propuesta de Cubierta',
+    subtitle: 'Hojas pasando en pantalla como un libro real y validación paralela de portada.',
     owner: 'compartido',
     description:
-      'Respondemos con el nuevo PDF corregido y presentamos en paralelo el modelo de cubierta (portada, lomo y contraportada) sujeto a revisión y aprobación.',
-    deliverable: 'Flipbook digital corregido + Propuesta de Cubierta gmDEI',
-    clientAction: 'Verificar que las correcciones digitales fueron ejecutadas y revisar la cubierta.',
+      'Aplicamos tus correcciones del PDF, publicamos tu Flipbook interactivo para que sientas el ritmo real del libro y presentamos el diseño de cubierta (portada, lomo y contraportada).',
+    protectiveRule:
+      'Protege la armonía visual: ver tu obra en Flipbook permite detectar cortes de capítulo o saltos de página antes de imprimir un solo ejemplar.',
+    agentQuestion: '¿Te emociona ver tu libro pasando páginas en Flipbook digital?',
+    agentReplies: [
+      {
+        label: '¡Muchísimo! Quiero ver cómo luce',
+        response:
+          '¡Es uno de los momentos favoritos de los autores! En tu portal tendrás el botón directo para abrir el Flipbook y revisar tu portada.',
+      },
+      {
+        label: 'Quiero cuidar mucho el diseño de portada',
+        response:
+          '¡Así lo haremos! De hecho, la Etapa 9 permanecerá protegida con candado hasta que tu portada esté 100 % aprobada.',
+      },
+    ],
+    deliverable: 'Flipbook digital interactivo + Propuesta oficial de cubierta',
+    clientAction: 'Revisar el Flipbook corregido y validar la propuesta de portada.',
     maxRoundsDefault: 3,
     usesGeneralDiagramPool: true,
     defaultStagePrice: 130,
     videoUrl: '/videos/flip.mp4',
-    videoBadge: '07 · Flipbook & Cubierta en Paralelo',
+    videoBadge: '07 · Flipbook & Propuesta de Portada',
   },
   {
     id: 8,
     code: 'ETAPA 08',
-    title: 'Primer Borrador Físico Impreso (Borrador 1 — Sin Portada)',
-    subtitle: 'Ejemplar impreso de prueba (portada institucional) para lectura en forma y fondo.',
+    title: 'Primer Borrador Físico Impreso (Borrador 1)',
+    subtitle: 'Ejemplar impreso en papel real (hasta 3 muestras impresas incluidas en el proyecto).',
     owner: 'cliente',
     description:
-      'Construimos y entregamos el BORRADOR 1 impreso (con portada institucional temporal, ya que la cubierta sigue su curso). Debes leer y revisar forma y fondo sobre papel real.',
-    deliverable: 'Ejemplar físico Borrador 1 (entrega presencial o delivery)',
-    clientAction: 'Leer el Borrador 1 físico y confirmar aprobación o reportar observaciones.',
+      'Imprimimos y entregamos el Borrador 1 físico con portada institucional temporal para que leas en papel real la legibilidad, márgenes, contraste de imágenes y ritmo de lectura.',
+    protectiveRule:
+      'Protege la experiencia del lector: el ojo humano detecta detalles en papel físico que no siempre se ven en pantalla.',
+    agentQuestion: '¿Sabías que incluimos hasta 3 muestras físicas impresas en tu proyecto?',
+    agentReplies: [
+      {
+        label: '¡Qué gran respaldo editorial!',
+        response:
+          '¡Sí! Leer tu obra en tus propias manos antes de la tirada definitiva te da seguridad absoluta sobre la calidad final.',
+      },
+      {
+        label: '¿Puedo anotar correcciones sobre el borrador?',
+        response:
+          '¡Claro que sí! Cualquier ajuste del Borrador 1 se integra antes de pasar al Borrador 2 con portada oficial.',
+      },
+    ],
+    deliverable: 'Ejemplar físico impreso Borrador 1',
+    clientAction: 'Revisar el Borrador 1 en papel y aprobar o enviar ajustes finales.',
     maxRoundsDefault: 3,
     usesGeneralDiagramPool: true,
     defaultStagePrice: 95,
     videoUrl: '/videos/muestra-impresa.mp4',
-    videoBadge: '08 · Muestra Física Impresa (Borrador 1)',
+    videoBadge: '08 · Muestra Física (Borrador 1)',
   },
   {
     id: 9,
     code: 'ETAPA 09',
-    title: 'Segundo Borrador Físico con Portada Aprobada (Borrador 2)',
-    subtitle: 'Ejemplar físico definitivo con cubierta oficial aprobada para verificación final.',
+    title: 'Segundo Borrador Físico con Portada Aprobada',
+    subtitle: 'Ejemplar definitivo con cubierta oficial (bloqueado hasta aprobar portada).',
     owner: 'cliente',
     description:
-      'Entregamos el BORRADOR 2 impreso incorporando la portada aprobada y las correcciones del Borrador 1. En esta etapa ya no se admiten adiciones de texto sin costo extra. Bloqueada hasta que Administración apruebe la portada.',
-    deliverable: 'Ejemplar físico Borrador 2 con cubierta aprobada',
-    clientAction: 'Comprobar en papel que todas las correcciones anteriores estén ejecutadas.',
+      'Entregamos el Borrador 2 físico incorporando tu portada oficial aprobada y todas las correcciones del Borrador 1. Esta etapa permanece protegida con candado hasta que la portada sea aprobada formalmente.',
+    protectiveRule:
+      'Protege contra errores de lomo y cubierta: bloquear la Etapa 9 hasta aprobar portada evita imprimir muestras con cubiertas incompletas.',
+    agentQuestion: '¿Te da seguridad saber que no imprimimos el Borrador 2 sin portada aprobada?',
+    agentReplies: [
+      {
+        label: 'Sí, evita gastos y errores innecesarios',
+        response:
+          '¡Totalmente! Solo cuando la portada tiene luz verde imprimimos este ejemplar casi definitivo para tu visto bueno final.',
+      },
+      {
+        label: '¿Aquí ya queda listo para imprenta?',
+        response:
+          '¡A un solo paso! Tras aprobar el Borrador 2 pasamos a tu declaración solemne e ISBN en la Etapa 10.',
+      },
+    ],
+    deliverable: 'Ejemplar físico Borrador 2 con cubierta oficial aprobada',
+    clientAction: 'Verificar en papel el libro completo con su portada definitiva y aprobar.',
     maxRoundsDefault: 3,
     usesGeneralDiagramPool: true,
     requiresCoverApproved: true,
     defaultStagePrice: 95,
     videoUrl: '/videos/muestra-impresa.mp4',
-    videoBadge: '09 · Borrador 2 con Portada Aprobada',
+    videoBadge: '09 · Borrador 2 + Candado Portada',
   },
   {
     id: 10,
     code: 'ETAPA 10',
-    title: 'Entrega Final + Registro ISBN (Aprobación Solemne)',
-    subtitle: 'Gestión de ISBN y declaración de aprobación de al menos 20 palabras en MAYÚSCULAS.',
+    title: 'Declaración Solemne (20 Palabras MAYÚSCULAS) + ISBN',
+    subtitle: 'Registro ISBN oficial y declaración en mayúsculas para liberar el arte final.',
     owner: 'compartido',
     description:
-      'Tramitamos el registro ISBN oficial y preparamos los artes finales. Para liberar la descarga del archivo final de imprenta, el autor debe escribir una frase de al menos 20 palabras completamente en MAYÚSCULAS aprobando el contenido.',
-    deliverable: 'Constancia ISBN + Artes finales liberados tras declaración en MAYÚSCULAS',
-    clientAction: 'Escribir la declaración de al menos 20 palabras en MAYÚSCULAS y descargar el archivo final.',
+      'Tramitamos tu registro ISBN oficial y preparamos los archivos maestros. Como candado final de protección mutua, escribes una declaración de al menos 20 palabras completamente en MAYÚSCULAS autorizando la liberación a imprenta.',
+    protectiveRule:
+      'Protege tu obra antes de prensa: la declaración solemne de 20 palabras en MAYÚSCULAS garantiza una autorización consciente y sin errores accidentales.',
+    agentQuestion: '¿Por qué pedimos 20 palabras en MAYÚSCULAS antes de liberar a imprenta?',
+    agentReplies: [
+      {
+        label: 'Para asegurar una aprobación 100 % consciente',
+        response:
+          '¡Exactamente! Evita un clic accidental y deja un respaldo legal y editorial impecable junto a tu código ISBN.',
+      },
+      {
+        label: '¡Me encanta ese nivel de seriedad!',
+        response:
+          'Cada libro merece rigor profesional. Al completar tu frase, se desbloquea el arte final listo para prensa.',
+      },
+    ],
+    deliverable: 'Constancia ISBN + Declaración de ≥ 20 palabras en MAYÚSCULAS registrada',
+    clientAction: 'Escribir la declaración de al menos 20 palabras en MAYÚSCULAS y aprobar.',
     maxRoundsDefault: 3,
     requires20WordsUppercase: true,
     defaultStagePrice: 85,
     videoUrl: '/videos/libro-final.mp4',
-    videoBadge: '10 · Declaración MAYÚSCULAS + ISBN',
+    videoBadge: '10 · 20 Palabras MAYÚSCULAS + ISBN',
   },
   {
     id: 11,
     code: 'ETAPA 11',
-    title: 'Cierre Editorial, Saldo Final y Archivo de Imprenta',
-    subtitle: 'Entrega de paquetes PDF/X de prensa, cubierta con código de barras ISBN y cierre.',
+    title: 'Descarga Final, ISBN y Bitácora Completa del Proyecto',
+    subtitle: 'Paquete PDF/X de prensa, versión digital y Bitácora Final auditable en PDF.',
     owner: 'compartido',
     description:
-      'Con el saldo total del proyecto completado y la declaración firmada, entregamos los paquetes finales de impresión y conservamos el respaldo histórico en el archivo editorial de gmDEI.',
-    deliverable: 'Paquete maestro de imprenta (Tripa PDF/X + Cubierta + ISBN)',
-    clientAction: 'Descargar el paquete completo de imprenta y certificado de cierre.',
+      'Entregamos el paquete definitivo para imprenta (tripa PDF/X, cubierta con código de barras ISBN y versión digital) y generamos automáticamente la Bitácora Final del Proyecto consolidando todas las evidencias de la Etapa 1 a la 11.',
+    protectiveRule:
+      'Protege tu legado editorial: tanto tú como gmDEI conservan el expediente cronológico completo con todas las aprobaciones, comprobantes y archivos finales.',
+    agentQuestion: '¿Listo para diagnosticar tu manuscrito y comenzar este recorrido?',
+    agentReplies: [
+      {
+        label: '¡Sí, quiero cotizar mi libro ahora!',
+        response:
+          '¡Maravilloso! Usa el botón "Cotizar mi libro ahora" para subir tu archivo y ver tu diagnóstico en segundos.',
+      },
+      {
+        label: 'Quiero ver primero un ejemplo real',
+        response:
+          'En el cotizador justo abajo tienes botones para probar con un archivo .docx o .pdf de muestra al instante.',
+      },
+    ],
+    deliverable: 'Paquete maestro de imprenta + ISBN + Bitácora Final en PDF',
+    clientAction: 'Descargar el arte final de imprenta y completar el cierre del proyecto.',
     maxRoundsDefault: 1,
     defaultStagePrice: 50,
     videoUrl: '/videos/libro-final.mp4',
-    videoBadge: '11 · Libro Final Listo para Imprenta',
+    videoBadge: '11 · Cierre, ISBN & Bitácora Final',
   },
 ];
