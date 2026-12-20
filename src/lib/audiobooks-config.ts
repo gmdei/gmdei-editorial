@@ -19,7 +19,7 @@ export const GMDEI_AUDIOBOOK_ADMIN_PASSWORD =
   process.env.NEXT_PUBLIC_GMDEI_AUDIOBOOK_PASSWORD || 'gmdei2026';
 
 export const GMDEI_OFFICIAL_WHATSAPP =
-  process.env.NEXT_PUBLIC_GMDEI_WHATSAPP || '59170000000';
+  process.env.NEXT_PUBLIC_GMDEI_WHATSAPP || '18296628912';
 
 /**
  * Prefijo de ruta base (ej. "/gmdei-editorial" en GitHub Pages o "" en dominio propio / localhost)

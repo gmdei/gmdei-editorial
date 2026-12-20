@@ -59,7 +59,7 @@ create table if not exists public.pricing_settings (
   ebook_fluid_percent numeric(6,2) not null default 55.00,               -- Servicio adicional eBook fluido (% sobre la diagramación)
   extra_round_cost numeric(12,6) not null default 85.000000,             -- Costo por ronda de corrección extra
   extra_printed_sample_cost numeric(12,6) not null default 95.000000,    -- Costo por muestra física impresa extra
-  whatsapp_official text not null default '59170000000',
+  whatsapp_official text not null default '18296628912',
   email_official text not null default 'correcciones@gmdei.com',
   default_currency text not null default 'USD' check (default_currency in ('USD', 'DOP', 'EUR', 'BOB', 'MXN', 'COP')),
   exchange_rates jsonb not null default '{"USD":1,"DOP":60.5,"EUR":0.92,"BOB":6.96,"MXN":19.5,"COP":4200}'::jsonb,

@@ -41,7 +41,9 @@ import {
   saveOrUpdateProject,
   savePricingSettings,
   setActiveSession,
+  updateWhatsAppChangePassword,
   uploadEvidenceFile,
+  verifyWhatsAppChangePassword,
 } from '@/lib/supabase';
 import { calculateEstimatedDeliveryDR } from '@/lib/dr-calendar';
 import AdminWorkHoursTracker from '@/components/AdminWorkHoursTracker';
@@ -128,6 +130,16 @@ export default function AdminDashboardPage() {
   const [quickPages, setQuickPages] = useState<number>(150);
   const [quickTotalCost, setQuickTotalCost] = useState<string>('');
   const [quickCurrency, setQuickCurrency] = useState<CurrencyCode>('DOP');
+  // Protección por contraseña para modificar el WhatsApp Oficial gmDEI
+  const [waUnlockOpen, setWaUnlockOpen] = useState<boolean>(false);
+  const [waUnlocked, setWaUnlocked] = useState<boolean>(false);
+  const [waSecurityPwdInput, setWaSecurityPwdInput] = useState<string>('');
+  const [waDraftNumber, setWaDraftNumber] = useState<string>('18296628912');
+  const [waSecurityError, setWaSecurityError] = useState<string>('');
+  const [waShowChangePwd, setWaShowChangePwd] = useState<boolean>(false);
+  const [waCurrentPwdForChange, setWaCurrentPwdForChange] = useState<string>('');
+  const [waNewPwdForChange, setWaNewPwdForChange] = useState<string>('');
+
   // Campos de envío por etapa (bidireccional Admin -> Cliente)
   const [stageUrlInputs, setStageUrlInputs] = useState<Record<number, string>>({});
   const [stageNoteInputs, setStageNoteInputs] = useState<Record<number, string>>({});
@@ -243,6 +255,53 @@ export default function AdminDashboardPage() {
   const handleAdminLogout = () => {
     setActiveSession(null);
     setSession(null);
+  };
+
+  const handleUnlockWhatsAppEdit = () => {
+    setWaSecurityError('');
+    if (!verifyWhatsAppChangePassword(waSecurityPwdInput)) {
+      setWaSecurityError('Contraseña incorrecta. No se desbloqueó el cambio de WhatsApp.');
+      return;
+    }
+    setWaUnlocked(true);
+    setWaUnlockOpen(false);
+    setWaDraftNumber(pricing.whatsapp_official);
+    setWaSecurityPwdInput('');
+  };
+
+  const handleSaveProtectedWhatsApp = async () => {
+    setWaSecurityError('');
+    const normalized = normalizeWhatsAppPhone(waDraftNumber);
+    if (!normalized || normalized.length < 10) {
+      setWaSecurityError(
+        'Ingresa un número de WhatsApp válido con código de país (mínimo 10 dígitos, ej. 18296628912).'
+      );
+      return;
+    }
+    const nextPricing: PricingSettings = {
+      ...pricing,
+      whatsapp_official: normalized,
+    };
+    setPricing(nextPricing);
+    await savePricingSettings(nextPricing);
+    setWaUnlocked(false);
+    setWaShowChangePwd(false);
+    setFeedbackMsg(
+      `✓ Número oficial de WhatsApp actualizado a +${normalized} y bloqueado nuevamente con contraseña.`
+    );
+  };
+
+  const handleChangeWhatsAppSecurityPassword = () => {
+    setWaSecurityError('');
+    const res = updateWhatsAppChangePassword(waCurrentPwdForChange, waNewPwdForChange);
+    if (!res.ok) {
+      setWaSecurityError(res.error || 'No se pudo actualizar la contraseña.');
+      return;
+    }
+    setWaCurrentPwdForChange('');
+    setWaNewPwdForChange('');
+    setWaShowChangePwd(false);
+    setFeedbackMsg('✓ Contraseña de seguridad para cambiar WhatsApp actualizada correctamente.');
   };
 
   const handleSaveGlobalPricing = async (e: React.FormEvent) => {
@@ -2885,25 +2944,12 @@ export default function AdminDashboardPage() {
                 />
               </div>
 
-              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
-                <label htmlFor="officialWhatsapp" className="block text-xs font-bold text-[#E93416]">
-                  WhatsApp Oficial gmDEI (con código de país, ej. 1809...)
-                </label>
-                <input
-                  id="officialWhatsapp"
-                  type="text"
-                  value={pricing.whatsapp_official}
-                  onChange={(e) => setPricing({ ...pricing, whatsapp_official: e.target.value })}
-                  placeholder="Ej. 18095551234"
-                  className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold"
-                />
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="font-semibold text-[#526C7A]">
-                    Formato internacional:{' '}
-                    <strong className="font-mono text-[#07517A]">
-                      +{normalizeWhatsAppPhone(pricing.whatsapp_official) || 'Sin número'}
-                    </strong>
-                  </span>
+              <div className="rounded-xl border-2 border-[#E93416]/30 bg-[#FFFBF9] p-3.5 sm:col-span-2 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#E93416]">
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    WhatsApp Oficial gmDEI (Protegido con contraseña)
+                  </label>
                   <a
                     href={buildWhatsAppSendUrl(
                       pricing.whatsapp_official,
@@ -2911,11 +2957,158 @@ export default function AdminDashboardPage() {
                     )}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="font-bold text-[#1E634B] underline hover:text-[#07517A]"
+                    className="text-[11px] font-bold text-[#1E634B] underline hover:text-[#07517A]"
                   >
                     Probar WhatsApp →
                   </a>
                 </div>
+
+                {!waUnlocked ? (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#DCE4E4] bg-white px-3 py-2.5">
+                      <div>
+                        <span className="block font-mono text-sm font-extrabold text-[#07517A]">
+                          +{normalizeWhatsAppPhone(pricing.whatsapp_official) || pricing.whatsapp_official}
+                        </span>
+                        <span className="block text-[10px] text-[#526C7A]">
+                          Bloqueado contra cambios accidentales · Predeterminado: +18296628912
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWaUnlockOpen((v) => !v);
+                          setWaSecurityError('');
+                        }}
+                        className="min-h-[38px] rounded-lg border border-[#07517A] bg-[#F0F6FA] px-3 py-1.5 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
+                      >
+                        {waUnlockOpen ? 'Cancelar' : '🔒 Cambiar número'}
+                      </button>
+                    </div>
+
+                    {waUnlockOpen && (
+                      <div className="rounded-lg border border-[#07517A]/30 bg-white p-3 space-y-2">
+                        <label
+                          htmlFor="waUnlockPasswordInput"
+                          className="block text-[11px] font-bold text-[#07517A]"
+                        >
+                          Ingresa la contraseña de seguridad para editar el WhatsApp:
+                        </label>
+                        <div className="flex flex-col gap-2 sm:flex-row">
+                          <input
+                            id="waUnlockPasswordInput"
+                            type="password"
+                            value={waSecurityPwdInput}
+                            onChange={(e) => {
+                              setWaSecurityPwdInput(e.target.value);
+                              if (waSecurityError) setWaSecurityError('');
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleUnlockWhatsAppEdit();
+                              }
+                            }}
+                            placeholder="Contraseña de seguridad"
+                            className="min-h-[40px] flex-1 rounded-lg border border-[#767676] px-3 py-1.5 text-xs font-bold"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleUnlockWhatsAppEdit}
+                            className="min-h-[40px] rounded-lg bg-[#E93416] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#c82a10]"
+                          >
+                            Desbloquear
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-[#526C7A]">
+                          Clave inicial por defecto: <code>gmdei2026</code> (puedes cambiarla al
+                          desbloquear).
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-lg border-2 border-[#28765A] bg-white p-3 space-y-2.5">
+                    <span className="block text-[11px] font-bold text-[#1E634B]">
+                      ✓ Desbloqueado · Escribe el nuevo número con código de país (ej. 18296628912)
+                    </span>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        id="officialWhatsapp"
+                        type="text"
+                        value={waDraftNumber}
+                        onChange={(e) => setWaDraftNumber(e.target.value)}
+                        placeholder="Ej. 18296628912"
+                        className="min-h-[42px] flex-1 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#07517A]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleSaveProtectedWhatsApp}
+                        className="min-h-[42px] rounded-lg bg-[#1E634B] px-4 py-2 text-xs font-bold text-white hover:bg-[#174f3b]"
+                      >
+                        Guardar y bloquear
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWaUnlocked(false);
+                          setWaShowChangePwd(false);
+                          setWaSecurityError('');
+                        }}
+                        className="min-h-[42px] rounded-lg border border-[#DCE4E4] px-3 py-2 text-xs font-bold text-[#526C7A]"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="font-semibold text-[#526C7A]">
+                        Se guardará como:{' '}
+                        <strong className="font-mono text-[#07517A]">
+                          +{normalizeWhatsAppPhone(waDraftNumber) || '—'}
+                        </strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setWaShowChangePwd((v) => !v)}
+                        className="font-bold text-[#07517A] underline"
+                      >
+                        {waShowChangePwd ? 'Ocultar cambio de clave' : 'Cambiar contraseña de seguridad'}
+                      </button>
+                    </div>
+
+                    {waShowChangePwd && (
+                      <div className="grid grid-cols-1 gap-2 rounded-lg border border-[#DCE4E4] bg-[#F8FAFC] p-2.5 sm:grid-cols-3">
+                        <input
+                          type="password"
+                          value={waCurrentPwdForChange}
+                          onChange={(e) => setWaCurrentPwdForChange(e.target.value)}
+                          placeholder="Clave actual"
+                          className="min-h-[38px] rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="password"
+                          value={waNewPwdForChange}
+                          onChange={(e) => setWaNewPwdForChange(e.target.value)}
+                          placeholder="Nueva clave (mín. 4)"
+                          className="min-h-[38px] rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleChangeWhatsAppSecurityPassword}
+                          className="min-h-[38px] rounded-lg bg-[#07517A] px-3 py-1.5 text-xs font-bold text-white"
+                        >
+                          Actualizar clave
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {waSecurityError && (
+                  <p role="alert" className="text-[11px] font-bold text-[#C82A10]">
+                    {waSecurityError}
+                  </p>
+                )}
               </div>
 
               <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">

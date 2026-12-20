@@ -421,7 +421,7 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   ebook_fluid_percent: 55,
   extra_round_cost: 85,
   extra_printed_sample_cost: 95,
-  whatsapp_official: '59170000000',
+  whatsapp_official: '18296628912',
   email_official: 'correcciones@gmdei.com',
   default_currency: 'USD',
   exchange_rates: { ...DEFAULT_EXCHANGE_RATES },

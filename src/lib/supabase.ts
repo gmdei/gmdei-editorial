@@ -629,7 +629,10 @@ export async function fetchPricingSettings(): Promise<PricingSettings> {
               : DEFAULT_PRICING_SETTINGS.ebook_fluid_percent,
           extra_round_cost: Number(data.extra_round_cost),
           extra_printed_sample_cost: Number(data.extra_printed_sample_cost),
-          whatsapp_official: data.whatsapp_official || DEFAULT_PRICING_SETTINGS.whatsapp_official,
+          whatsapp_official:
+            !data.whatsapp_official || data.whatsapp_official === '59170000000'
+              ? DEFAULT_PRICING_SETTINGS.whatsapp_official
+              : data.whatsapp_official,
           email_official: data.email_official || DEFAULT_PRICING_SETTINGS.email_official,
           default_currency:
             (data.default_currency as CurrencyCode) || DEFAULT_PRICING_SETTINGS.default_currency,
@@ -657,9 +660,14 @@ export async function fetchPricingSettings(): Promise<PricingSettings> {
     if (raw) {
       try {
         const parsed = JSON.parse(raw);
+        const migratedWhatsapp =
+          !parsed.whatsapp_official || parsed.whatsapp_official === '59170000000'
+            ? DEFAULT_PRICING_SETTINGS.whatsapp_official
+            : parsed.whatsapp_official;
         return {
           ...DEFAULT_PRICING_SETTINGS,
           ...parsed,
+          whatsapp_official: migratedWhatsapp,
           exchange_rates: {
             ...DEFAULT_EXCHANGE_RATES,
             ...(parsed.exchange_rates || {}),
@@ -686,6 +694,40 @@ export async function savePricingSettings(settings: PricingSettings): Promise<vo
       // Guardado local garantizado
     }
   }
+}
+
+const STORAGE_WHATSAPP_PWD_KEY = 'gmdei_whatsapp_security_pwd_v1';
+const DEFAULT_WHATSAPP_SECURITY_PWD =
+  process.env.NEXT_PUBLIC_GMDEI_WHATSAPP_PASSWORD || 'gmdei2026';
+
+export function verifyWhatsAppChangePassword(input: string): boolean {
+  const clean = input.trim();
+  if (!clean) return false;
+  let stored = DEFAULT_WHATSAPP_SECURITY_PWD;
+  if (typeof window !== 'undefined') {
+    const custom = localStorage.getItem(STORAGE_WHATSAPP_PWD_KEY);
+    if (custom && custom.trim().length >= 4) {
+      stored = custom.trim();
+    }
+  }
+  return clean === stored;
+}
+
+export function updateWhatsAppChangePassword(
+  currentPassword: string,
+  newPassword: string
+): { ok: boolean; error?: string } {
+  if (!verifyWhatsAppChangePassword(currentPassword)) {
+    return { ok: false, error: 'La contraseña actual no es correcta.' };
+  }
+  const cleanNew = newPassword.trim();
+  if (cleanNew.length < 4) {
+    return { ok: false, error: 'La nueva contraseña debe tener al menos 4 caracteres.' };
+  }
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(STORAGE_WHATSAPP_PWD_KEY, cleanNew);
+  }
+  return { ok: true };
 }
 
 /**
