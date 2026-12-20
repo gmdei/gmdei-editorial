@@ -463,21 +463,21 @@ export async function generateContractPdfBytes(
     y -= 12;
   }
 
-  // Firma Electrónica en Pantalla
+  // 5. Espacio limpio en blanco para firma de conformidad (sin ser prerrequisito para emitir la cotización)
   y -= 6;
   page1.drawRectangle({
     x: 36,
-    y: 28,
+    y: 26,
     width: width - 72,
-    height: 92,
-    color: paperBg,
+    height: 94,
+    color: rgb(1, 1, 1),
     borderColor: blueColor,
     borderWidth: 1,
   });
 
-  page1.drawText(safePdfText('5. FIRMA ELECTRONICA DE CONFORMIDAD DEL AUTOR / CLIENTE'), {
+  page1.drawText(safePdfText('5. CONFORMIDAD Y ESPACIO PARA FIRMA'), {
     x: 46,
-    y: 104,
+    y: 106,
     size: 9.5,
     font: fontBold,
     color: blueColor,
@@ -485,70 +485,76 @@ export async function generateContractPdfBytes(
 
   page1.drawText(
     safePdfText(
-      'Al firmar electronicamente este documento, el autor acepta las 11 etapas, el canal unico y los limites de rondas.'
+      'Al firmar este documento, el autor acepta las 11 etapas, el canal unico de correcciones y los limites de rondas.'
     ),
     {
       x: 46,
-      y: 91,
-      size: 8,
+      y: 94,
+      size: 7.8,
       font: fontRegular,
-      color: inkColor,
+      color: mutedColor,
     }
   );
 
+  // Si se adjunta una firma digital opcional, se estampa; de lo contrario queda el espacio limpio en blanco con líneas de firma
   if (payload.signatureDataUrl && payload.signatureDataUrl.startsWith('data:image/png;base64,')) {
     try {
       const base64Data = payload.signatureDataUrl.replace(/^data:image\/png;base64,/, '');
       const pngImage = await pdfDoc.embedPng(base64Data);
       page1.drawImage(pngImage, {
-        x: 52,
-        y: 35,
-        width: 170,
-        height: 50,
+        x: 56,
+        y: 50,
+        width: 150,
+        height: 40,
       });
-      page1.drawText(
-        safePdfText(
-          `FIRMADO DIGITALMENTE POR: ${payload.clientName.toUpperCase()} (${new Date().toLocaleString('es-BO')})`
-        ),
-        {
-          x: 240,
-          y: 55,
-          size: 8.5,
-          font: fontBold,
-          color: orangeColor,
-        }
-      );
-      page1.drawText(
-        safePdfText('LINK DE PAGO DEL 50 % INICIAL HABILITADO TRAS FIRMA'),
-        {
-          x: 240,
-          y: 42,
-          size: 8,
-          font: fontBold,
-          color: blueColor,
-        }
-      );
     } catch {
-      page1.drawText(safePdfText('[Firma Electronica Registrada]'), {
-        x: 52,
-        y: 55,
-        size: 10,
-        font: fontBold,
-        color: orangeColor,
-      });
+      // Mantiene el espacio en blanco limpio si falla el embebido
     }
-  } else {
-    page1.drawText(
-      safePdfText('[PENDIENTE DE FIRMA EN PANTALLA — FIRME EN EL LIENZO PARA HABILITAR EL PAGO DEL 50 %]'),
-      {
-        x: 46,
-        y: 55,
-        size: 8.5,
-        font: fontBold,
-        color: orangeColor,
-      }
-    );
   }
+
+  // Línea izquierda: Firma del Autor / Cliente (espacio en blanco limpio encima)
+  page1.drawLine({
+    start: { x: 52, y: 50 },
+    end: { x: 268, y: 50 },
+    thickness: 0.9,
+    color: inkColor,
+  });
+  page1.drawText(safePdfText(`Firma del Autor / Cliente: ${payload.clientName || ''}`), {
+    x: 52,
+    y: 39,
+    size: 7.8,
+    font: fontBold,
+    color: inkColor,
+  });
+  page1.drawText(safePdfText('Documento / Fecha: ___________________________'), {
+    x: 52,
+    y: 30,
+    size: 7.3,
+    font: fontRegular,
+    color: mutedColor,
+  });
+
+  // Línea derecha: Firma gmDEI Editorial (espacio en blanco limpio encima)
+  page1.drawLine({
+    start: { x: 318, y: 50 },
+    end: { x: width - 52, y: 50 },
+    thickness: 0.9,
+    color: inkColor,
+  });
+  page1.drawText(safePdfText('Por Editora gmDEI'), {
+    x: 318,
+    y: 39,
+    size: 7.8,
+    font: fontBold,
+    color: blueColor,
+  });
+  page1.drawText(safePdfText('Sello / Fecha: _______________________________'), {
+    x: 318,
+    y: 30,
+    size: 7.3,
+    font: fontRegular,
+    color: mutedColor,
+  });
 
   return pdfDoc.save();
 }

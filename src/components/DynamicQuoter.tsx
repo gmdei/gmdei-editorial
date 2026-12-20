@@ -319,12 +319,10 @@ export default function DynamicQuoter() {
     pricing,
   });
 
-  // Prellenar o actualizar monto exacto 50% al generar firma o cambiar moneda
+  // Prellenar o actualizar monto exacto 50% al cambiar cotización o moneda
   useEffect(() => {
-    if (signatureStampedUrl) {
-      setReportedDepositAmount(breakdown.deposit50.toFixed(2));
-    }
-  }, [signatureStampedUrl, breakdown.deposit50, selectedCurrency]);
+    setReportedDepositAmount(breakdown.deposit50.toFixed(2));
+  }, [breakdown.deposit50, selectedCurrency]);
 
   const parsedReportedAmount = Number(reportedDepositAmount.replace(',', '.'));
   const isStrict50AmountValid =
@@ -402,41 +400,8 @@ export default function DynamicQuoter() {
     reader.readAsDataURL(file);
   };
 
-  const handleGenerateAndStampPdf = async (stampSignature: boolean) => {
+  const handleGenerateAndStampPdf = async (_stampSignature: boolean) => {
     setFormError('');
-
-    if (specsAgreement !== 'agree') {
-      setFormError(
-        'Primero debes confirmar en la Etapa 1 si estás de acuerdo con los datos detectados.'
-      );
-      return;
-    }
-
-    if (!correctionChannel) {
-      setFormError(
-        'Debes elegir obligatoriamente tu CANAL ÚNICO de correcciones (WhatsApp o Email) antes de emitir o firmar el contrato PDF.'
-      );
-      return;
-    }
-
-    if (detectedTables > 0 && !tableSpecifications.trim()) {
-      setFormError(
-        'El archivo contiene tablas detectadas. Por favor escribe la especificación de las tablas en la Etapa 1.'
-      );
-      return;
-    }
-
-    let sigDataUrl = signatureStampedUrl;
-    if (stampSignature) {
-      if (!hasSignatureStrokes || !canvasRef.current) {
-        setFormError(
-          'Por favor traza tu firma electrónica en el recuadro antes de estamparla en el PDF.'
-        );
-        return;
-      }
-      sigDataUrl = canvasRef.current.toDataURL('image/png');
-      setSignatureStampedUrl(sigDataUrl);
-    }
 
     setIsGeneratingPdf(true);
     try {
@@ -446,18 +411,17 @@ export default function DynamicQuoter() {
         clientEmail: clientEmail.trim() || 'cliente@ejemplo.com',
         clientPhone: clientPhone.trim() || '59170000000',
         bookTitle: bookTitle.trim() || 'Obra en Diagramación Editorial',
-        bookSize,
-        entryCondition,
-        detectedPages,
-        detectedImages,
-        wantsImageEditing,
-        imagesToAdd: effectiveImagesToAdd,
-        detectedTables,
-        tableSpecifications,
-        correctionChannel,
+        bookSize: activeSpecs.bookSize,
+        entryCondition: activeSpecs.entryCondition,
+        detectedPages: activeSpecs.pages,
+        detectedImages: activeSpecs.images,
+        wantsImageEditing: activeSpecs.wantsImageEditing,
+        imagesToAdd: activeSpecs.imagesToAdd,
+        detectedTables: activeSpecs.tables,
+        tableSpecifications: activeSpecs.tableSpecifications,
+        correctionChannel: correctionChannel || 'whatsapp',
         currency: selectedCurrency,
         pricing,
-        signatureDataUrl: sigDataUrl || undefined,
       });
 
       const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
@@ -521,10 +485,6 @@ export default function DynamicQuoter() {
 
     if (specsAgreement !== 'agree') {
       setFormError('Completa primero la confirmación de la Etapa 1.');
-      return;
-    }
-    if (!signatureStampedUrl) {
-      setFormError('Debes estampar tu firma electrónica en el contrato PDF antes de registrar el pago.');
       return;
     }
     if (!correctionChannel) {
@@ -1443,74 +1403,58 @@ export default function DynamicQuoter() {
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F6] pb-4">
                   <div>
                     <span className="font-mono text-xs font-bold uppercase tracking-widest text-[#E93416]">
-                      ETAPA 03 · CONTRATO PDF + DEPÓSITO ESTRICTO DEL 50 %
+                      ETAPA 03 · COTIZACIÓN PDF + DEPÓSITO ESTRICTO DEL 50 %
                     </span>
                     <h3 className="font-editorial mt-0.5 text-xl font-bold text-[#07517A]">
-                      3. Firma Electrónica y Confirmación de Transferencia
+                      3. Cotización PDF (con espacio de firma en blanco) y Transferencia
                     </h3>
                   </div>
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-bold ${
-                      signatureStampedUrl
-                        ? 'bg-[#E8F2ED] text-[#1E634B]'
-                        : 'bg-[#FFF5F2] text-[#E93416]'
-                    }`}
-                  >
-                    {signatureStampedUrl ? '✓ PDF Firmado' : 'Pendiente de firma'}
+                  <span className="rounded-full bg-[#E8F2ED] px-3 py-1 text-xs font-bold text-[#1E634B]">
+                    Sin firma requerida para cotizar
                   </span>
                 </div>
 
-                {/* Bloque Firma Electrónica */}
-                <div>
-                  <div className="flex items-center justify-between text-xs font-bold text-[#07517A]">
-                    <span className="inline-flex items-center gap-1.5">
-                      <PenTool className="h-4 w-4 text-[#E93416]" aria-hidden="true" />
-                      Traza tu firma electrónica para estamparla en la cotización PDF:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={clearSignature}
-                      className="inline-flex items-center gap-1 text-[#E93416] hover:underline"
-                    >
-                      <Eraser className="h-3.5 w-3.5" aria-hidden="true" /> Limpiar
-                    </button>
+                {/* Emisión directa de Cotización PDF con espacio de firma en blanco */}
+                <div className="rounded-2xl border border-[#DCE4E4] bg-[#F8FAFC] p-5 space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-bold text-[#07517A]">
+                        Cotización PDF lista al instante en {selectedCurrency}
+                      </p>
+                      <p className="mt-1 text-xs text-[#526C7A]">
+                        La firma no es prerrequisito para generar ni descargar tu cotización. El
+                        documento PDF incluye un <strong>espacio limpio en blanco</strong> con
+                        líneas de firma al pie para cuando desees firmarlo.
+                      </p>
+                    </div>
                   </div>
 
-                  <div className="mt-2 overflow-hidden rounded-xl border-2 border-[#07517A] bg-white">
-                    <canvas
-                      ref={canvasRef}
-                      width={600}
-                      height={150}
-                      onMouseDown={startDrawing}
-                      onMouseMove={draw}
-                      onMouseUp={stopDrawing}
-                      onMouseLeave={stopDrawing}
-                      onTouchStart={startDrawing}
-                      onTouchMove={draw}
-                      onTouchEnd={stopDrawing}
-                      className="h-36 w-full cursor-crosshair touch-none bg-white"
-                    />
+                  {/* Vista simbólica del espacio en blanco de firma */}
+                  <div className="rounded-xl border border-dashed border-[#07517A]/35 bg-white p-4">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#526C7A]">
+                      Espacio en blanco reservado para firma en el PDF:
+                    </p>
+                    <div className="mt-6 grid grid-cols-1 gap-6 sm:grid-cols-2">
+                      <div className="border-t border-[#193847]/60 pt-1.5 text-[11px] font-semibold text-[#526C7A]">
+                        Firma del Autor / Cliente ({clientName || 'En blanco'})
+                      </div>
+                      <div className="border-t border-[#193847]/60 pt-1.5 text-[11px] font-semibold text-[#526C7A]">
+                        Por Editora gmDEI
+                      </div>
+                    </div>
                   </div>
 
-                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => handleGenerateAndStampPdf(true)}
+                      onClick={() => handleGenerateAndStampPdf(false)}
                       disabled={isGeneratingPdf}
                       className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-[#07517A]/90 disabled:opacity-50 sm:text-sm"
                     >
                       <FileCheck className="h-4 w-4" aria-hidden="true" />
                       {isGeneratingPdf
-                        ? 'Estampando firma en PDF...'
-                        : 'Estampar Firma en Cotización PDF'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleGenerateAndStampPdf(false)}
-                      disabled={isGeneratingPdf}
-                      className="min-h-[46px] rounded-xl border border-[#07517A] px-4 py-2.5 text-xs font-bold text-[#07517A] hover:bg-[#F7F4EE]"
-                    >
-                      Ver borrador PDF
+                        ? 'Generando Cotización PDF...'
+                        : `Generar Cotización PDF en ${selectedCurrency}`}
                     </button>
                   </div>
                 </div>
@@ -1674,14 +1618,12 @@ export default function DynamicQuoter() {
 
                   <button
                     type="submit"
-                    disabled={isSubmitting || !signatureStampedUrl}
+                    disabled={isSubmitting}
                     className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-xl bg-[#E93416] px-6 py-3.5 text-sm font-bold text-white shadow-md transition hover:bg-[#c82a10] disabled:opacity-45"
                   >
                     <MessageCircle className="h-5 w-5" aria-hidden="true" />
                     {isSubmitting
                       ? 'Registrando comprobante y expediente...'
-                      : !signatureStampedUrl
-                      ? 'Estampa tu firma en el PDF arriba para habilitar el envío'
                       : `Enviar Comprobante 50 % (${formatMoney(
                           breakdown.deposit50,
                           selectedCurrency
@@ -1837,15 +1779,28 @@ export default function DynamicQuoter() {
                 <p>• Bloqueo secuencial: ninguna etapa avanza sin tu aprobación explícita.</p>
               </div>
 
+              {/* Botón directo de emisión de Cotización PDF sin prerequisito de firma */}
+              <button
+                type="button"
+                onClick={() => handleGenerateAndStampPdf(false)}
+                disabled={isGeneratingPdf}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-[#07517A] px-5 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-[#07517A]/90 disabled:opacity-50"
+              >
+                <FileCheck className="h-4 w-4" aria-hidden="true" />
+                {isGeneratingPdf
+                  ? 'Generando Cotización PDF...'
+                  : `Generar Cotización PDF (${selectedCurrency})`}
+              </button>
+
               {pdfBlobUrl && (
                 <div className="rounded-2xl border border-[#07517A]/30 bg-[#F0F6FA] p-4">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-[#07517A]">
-                      {signatureStampedUrl ? '✓ PDF Oficial Firmado' : 'Vista Previa Contrato PDF'}
+                      ✓ Cotización PDF lista ({selectedCurrency})
                     </span>
                     <a
                       href={pdfBlobUrl}
-                      download={`Contrato_${projectCode}.pdf`}
+                      download={`Cotizacion_${projectCode}_${selectedCurrency}.pdf`}
                       className="inline-flex items-center gap-1 rounded-lg bg-[#07517A] px-3 py-1.5 text-xs font-bold text-white"
                     >
                       <Download className="h-3.5 w-3.5" aria-hidden="true" /> Descargar PDF
@@ -1853,7 +1808,7 @@ export default function DynamicQuoter() {
                   </div>
                   <iframe
                     src={pdfBlobUrl}
-                    title="Vista previa del Contrato Editorial PDF"
+                    title="Vista previa de la Cotización Editorial PDF"
                     className="mt-3 h-48 w-full rounded-xl border border-[#DCE4E4] bg-white"
                   />
                 </div>
