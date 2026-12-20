@@ -25,6 +25,8 @@ import {
   DEFAULT_ADMIN_PRIVATE_GOAL,
   authenticateUser,
   createAuditLogEntry,
+  deleteAllDemoProjects,
+  deleteProjectById,
   fetchAdminPrivateGoalSettings,
   fetchPricingSettings,
   getActiveProjectsCalendarWindows,
@@ -69,6 +71,7 @@ import {
   Send,
   Settings,
   ShieldAlert,
+  Trash2,
   Upload,
   UserCheck,
   Users,
@@ -609,6 +612,40 @@ export default function AdminDashboardPage() {
       ),
     }));
     setFeedbackMsg('✓ Ronda extra acreditada directamente al proyecto.');
+  };
+
+  // Eliminar todos los proyectos de ejemplo (proj-demo-*) permanentemente
+  const handleDeleteAllDemoProjects = async () => {
+    if (
+      !window.confirm(
+        '¿Eliminar los proyectos de ejemplo (Camila Mendoza y Roberto Salvatierra)? No volverán a aparecer.'
+      )
+    ) {
+      return;
+    }
+    const remaining = await deleteAllDemoProjects();
+    setProjects(remaining);
+    setSelectedProjectId(remaining[0]?.id || '');
+    setFeedbackMsg(
+      '✓ Proyectos de ejemplo eliminados permanentemente. Tu Reloj de Meta y Calendario reflejan ahora solo tus proyectos reales.'
+    );
+  };
+
+  // Eliminar el proyecto seleccionado actualmente
+  const handleDeleteSelectedProject = async () => {
+    if (!selectedProject) return;
+    if (
+      !window.confirm(
+        `¿Seguro que deseas eliminar el proyecto "${selectedProject.bookTitle}" (${selectedProject.code})? Esta acción no se puede deshacer.`
+      )
+    ) {
+      return;
+    }
+    const deletedTitle = selectedProject.bookTitle;
+    const remaining = await deleteProjectById(selectedProject.id);
+    setProjects(remaining);
+    setSelectedProjectId(remaining[0]?.id || '');
+    setFeedbackMsg(`✓ Proyecto "${deletedTitle}" eliminado correctamente.`);
   };
 
   // Actualizar horas presupuestadas del proyecto y recalcular fecha estimada de entrega RD
@@ -1176,6 +1213,140 @@ export default function AdminDashboardPage() {
         {/* ==============================================================
             SECCIÓN PRINCIPAL: GESTIÓN DE PROYECTO POR ETAPAS (1 A 11)
            ============================================================== */}
+        {projects.some((p) => p.id.startsWith('proj-demo-')) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E93416]/35 bg-[#FFF5F2] px-5 py-3.5 text-xs">
+            <span className="font-bold text-[#A23A1F]">
+              Tienes proyectos de ejemplo cargados (Camila Mendoza / Roberto Salvatierra). Puedes
+              eliminarlos para dejar tu panel y Reloj de Meta 100 % limpios con tus clientes reales.
+            </span>
+            <button
+              type="button"
+              onClick={handleDeleteAllDemoProjects}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#E93416] px-4 py-2 text-xs font-bold text-white hover:bg-[#c82a10]"
+            >
+              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Eliminar proyectos de ejemplo
+            </button>
+          </div>
+        )}
+
+        {!selectedProject && (
+          <section className="rounded-2xl border border-[#DCE4E4] bg-white p-8 text-center shadow-xs space-y-4">
+            <h2 className="font-editorial text-2xl font-bold text-[#07517A]">
+              Tu panel está limpio · Sin proyectos activos aún
+            </h2>
+            <p className="mx-auto max-w-lg text-sm text-[#526C7A]">
+              Cada cotización PDF que emitas en el cotizador aparecerá aquí automáticamente, o
+              puedes registrar ahora mismo una cotización manualmente.
+            </p>
+            <div className="flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowQuickQuoteForm(true)}
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#07517A]/90"
+              >
+                <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                + Registrar Primera Cotización / Cliente
+              </button>
+              <Link
+                href="/#cotizador"
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[#07517A] bg-white px-5 py-2.5 text-sm font-bold text-[#07517A]"
+              >
+                Ir al Cotizador Público →
+              </Link>
+            </div>
+
+            {showQuickQuoteForm && (
+              <form
+                onSubmit={handleCreateQuickQuote}
+                className="mx-auto mt-6 max-w-3xl rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-5 text-left space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="font-editorial text-lg font-bold text-[#07517A]">
+                    Registrar Cotización Emitida a Cliente
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickQuoteForm(false)}
+                    className="text-xs font-bold text-[#E93416] hover:underline"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    required
+                    value={quickClientName}
+                    onChange={(e) => setQuickClientName(e.target.value)}
+                    placeholder="Nombre del cliente *"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={quickBookTitle}
+                    onChange={(e) => setQuickBookTitle(e.target.value)}
+                    placeholder="Título del libro *"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
+                  />
+                  <input
+                    type="email"
+                    value={quickClientEmail}
+                    onChange={(e) => setQuickClientEmail(e.target.value)}
+                    placeholder="Email del cliente"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
+                  />
+                  <input
+                    type="tel"
+                    value={quickClientPhone}
+                    onChange={(e) => setQuickClientPhone(e.target.value)}
+                    placeholder="Teléfono / WhatsApp"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
+                  />
+                  <div className="flex gap-2">
+                    <select
+                      value={quickCurrency}
+                      onChange={(e) => setQuickCurrency(e.target.value as CurrencyCode)}
+                      className="rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold text-[#07517A]"
+                    >
+                      {SUPPORTED_CURRENCIES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={quickTotalCost}
+                      onChange={(e) => setQuickTotalCost(e.target.value)}
+                      placeholder={`Total (${quickCurrency})`}
+                      className="flex-1 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      value={quickPages}
+                      onChange={(e) => setQuickPages(Math.max(1, Number(e.target.value)))}
+                      placeholder="Páginas"
+                      className="w-24 rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold"
+                    />
+                    <button
+                      type="submit"
+                      className="flex-1 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white"
+                    >
+                      Guardar
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+          </section>
+        )}
+
         {selectedProject && (
           <section className="rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-8 space-y-6">
             {/* Selector de proyecto + Resumen y botón Bitácora PDF */}
@@ -1313,6 +1484,15 @@ export default function AdminDashboardPage() {
                     : stage11Approved
                     ? 'Descargar Bitácora Final (PDF)'
                     : 'Exportar Bitácora Parcial (PDF)'}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDeleteSelectedProject}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E93416] bg-white px-3 py-2 text-xs font-bold text-[#C82A10] hover:bg-[#E93416] hover:text-white"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  Eliminar
                 </button>
               </div>
             </div>

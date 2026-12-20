@@ -43,6 +43,7 @@ const STORAGE_KEYS = {
   LEGACY_PROJECTS: 'gmdei_projects_v1',
   SESSION: 'gmdei_active_session_v1',
   ADMIN_PRIVATE_GOAL: 'gmdei_admin_private_goal_v1',
+  DEMO_DISMISSED: 'gmdei_demo_projects_dismissed_v1',
 };
 
 export interface AdminPrivateGoalSettings {
@@ -751,9 +752,13 @@ export async function saveAdminPrivateGoalSettings(
 
 export function getLocalProjects(): EditorialProject[] {
   if (typeof window === 'undefined') return getDemoSeedProjects();
+  const demoDismissed = localStorage.getItem(STORAGE_KEYS.DEMO_DISMISSED) === 'true';
   const raw = localStorage.getItem(STORAGE_KEYS.PROJECTS);
   if (!raw) {
-    // Migrar proyectos previos de v1 si existen y combinar con los demos nuevos
+    if (demoDismissed) {
+      localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify([]));
+      return [];
+    }
     const legacyRaw = localStorage.getItem(STORAGE_KEYS.LEGACY_PROJECTS);
     const seed = getDemoSeedProjects();
     let merged = seed;
@@ -773,15 +778,59 @@ export function getLocalProjects(): EditorialProject[] {
   }
   try {
     const parsed = (JSON.parse(raw) as EditorialProject[]).map(normalizeProject);
-    return parsed.length > 0 ? parsed : getDemoSeedProjects();
+    if (parsed.length === 0) {
+      return demoDismissed ? [] : getDemoSeedProjects();
+    }
+    return parsed;
   } catch {
-    return getDemoSeedProjects();
+    return demoDismissed ? [] : getDemoSeedProjects();
   }
 }
 
 export function saveLocalProjects(projects: EditorialProject[]): void {
   if (typeof window === 'undefined') return;
   localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(projects));
+}
+
+export async function deleteProjectById(projectId: string): Promise<EditorialProject[]> {
+  if (typeof window === 'undefined') return [];
+  const current = getLocalProjects();
+  const target = current.find((p) => p.id === projectId);
+  const remaining = current.filter((p) => p.id !== projectId);
+
+  if (projectId.startsWith('proj-demo-') || remaining.length === 0) {
+    localStorage.setItem(STORAGE_KEYS.DEMO_DISMISSED, 'true');
+  }
+  saveLocalProjects(remaining);
+
+  if (supabase && target) {
+    try {
+      await supabase.from('projects').delete().eq('code', target.code);
+    } catch {
+      // Ya eliminado localmente
+    }
+  }
+  return remaining;
+}
+
+export async function deleteAllDemoProjects(): Promise<EditorialProject[]> {
+  if (typeof window === 'undefined') return [];
+  localStorage.setItem(STORAGE_KEYS.DEMO_DISMISSED, 'true');
+  const current = getLocalProjects();
+  const demoCodes = current
+    .filter((p) => p.id.startsWith('proj-demo-'))
+    .map((p) => p.code);
+  const remaining = current.filter((p) => !p.id.startsWith('proj-demo-'));
+  saveLocalProjects(remaining);
+
+  if (supabase && demoCodes.length > 0) {
+    try {
+      await supabase.from('projects').delete().in('code', demoCodes);
+    } catch {
+      // Ya eliminado localmente
+    }
+  }
+  return remaining;
 }
 
 /**
