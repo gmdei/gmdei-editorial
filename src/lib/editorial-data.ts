@@ -122,6 +122,7 @@ export interface ProjectSpecsSnapshot {
   tables: number;
   tableSpecifications: string;
   bookSize: string;
+  includeEbookFluidLayout?: boolean;
   clientNotes?: string;
 }
 
@@ -185,6 +186,7 @@ export interface PricingSettings {
   image_edit_cost: number;
   image_insert_cost: number;
   table_layout_cost: number;
+  ebook_fluid_layout_cost: number;
   extra_round_cost: number;
   extra_printed_sample_cost: number;
   whatsapp_official: string;
@@ -278,6 +280,7 @@ export interface EditorialProject {
   imagesToAdd: number;
   detectedTables: number;
   tableSpecifications: string;
+  includeEbookFluidLayout?: boolean;
   // Etapa 1 & 2: Specs detectadas vs declaradas
   detectedSpecs: ProjectSpecsSnapshot;
   clientSpecs: ProjectSpecsSnapshot;
@@ -387,6 +390,7 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   image_edit_cost: 15,
   image_insert_cost: 18,
   table_layout_cost: 25,
+  ebook_fluid_layout_cost: 95,
   extra_round_cost: 85,
   extra_printed_sample_cost: 95,
   whatsapp_official: '59170000000',

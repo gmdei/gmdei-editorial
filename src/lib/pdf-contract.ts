@@ -27,6 +27,7 @@ export interface QuoteContractPayload {
   imagesToAdd: number;
   detectedTables: number;
   tableSpecifications: string;
+  includeEbookFluidLayout?: boolean;
   correctionChannel: CorrectionChannel;
   currency?: CurrencyCode;
   pricing: PricingSettings;
@@ -44,6 +45,7 @@ export function calculateQuoteBreakdown(
     wantsImageEditing,
     imagesToAdd,
     detectedTables,
+    includeEbookFluidLayout,
     pricing,
     stagePrices,
   } = payload;
@@ -59,6 +61,7 @@ export function calculateQuoteBreakdown(
   const imageEditUnitCost = toCur(pricing.image_edit_cost);
   const imageInsertUnitCost = toCur(pricing.image_insert_cost);
   const tableLayoutUnitCost = toCur(pricing.table_layout_cost);
+  const ebookFluidUnitCost = toCur(pricing.ebook_fluid_layout_cost ?? 95);
 
   const pagesCost = toCur(Math.max(1, detectedPages) * pricing.base_rate_per_page);
   const conditionSurcharge = toCur(Number(pricing[conditionObj.surchargeKey] || 0));
@@ -73,6 +76,7 @@ export function calculateQuoteBreakdown(
       : 0;
   const tableCost =
     detectedTables > 0 ? toCur(detectedTables * pricing.table_layout_cost) : 0;
+  const ebookFluidCost = includeEbookFluidLayout ? ebookFluidUnitCost : 0;
 
   let customStagesDelta = 0;
   if (stagePrices) {
@@ -93,6 +97,7 @@ export function calculateQuoteBreakdown(
         imageEditCost +
         imageInsertCost +
         tableCost +
+        ebookFluidCost +
         customStagesDelta
       ).toFixed(2)
     )
@@ -107,12 +112,14 @@ export function calculateQuoteBreakdown(
     imageEditUnitCost,
     imageInsertUnitCost,
     tableLayoutUnitCost,
+    ebookFluidUnitCost,
     conditionObj,
     pagesCost,
     conditionSurcharge,
     imageEditCost,
     imageInsertCost,
     tableCost,
+    ebookFluidCost,
     totalCost,
     deposit50,
   };
@@ -352,6 +359,13 @@ export async function generateContractPdfBytes(
         cur
       )})`,
       formatMoney(breakdown.tableCost, cur),
+    ]);
+  }
+
+  if (payload.includeEbookFluidLayout) {
+    costRows.push([
+      'Diagramacion fluida para eBook (EPUB / Kindle Reflowable)',
+      formatMoney(breakdown.ebookFluidCost, cur),
     ]);
   }
 
@@ -665,7 +679,9 @@ export async function generateProjectLogbookPdfBytes(
   y -= 15;
 
   const summaryLines = [
-    `Obra: "${project.bookTitle}"  |  Formato: ${project.bookSize}`,
+    `Obra: "${project.bookTitle}"  |  Formato: ${project.bookSize}${
+      project.includeEbookFluidLayout ? '  |  + eBook Fluido (EPUB/Kindle)' : ''
+    }`,
     `Autor / Cliente: ${project.clientName}  |  Email: ${project.clientEmail}  |  Tel: ${project.clientPhone}`,
     `Condicion de entrada: ${project.entryCondition} (${project.entryLevelBadge})  |  Coincidencia Etapa 1: ${
       project.specsMatch ? 'SI (Automatico confirmado)' : 'NO (Validado por equipo humano)'

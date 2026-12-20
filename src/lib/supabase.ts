@@ -558,6 +558,10 @@ export async function fetchPricingSettings(): Promise<PricingSettings> {
           image_edit_cost: Number(data.image_edit_cost),
           image_insert_cost: Number(data.image_insert_cost),
           table_layout_cost: Number(data.table_layout_cost),
+          ebook_fluid_layout_cost:
+            data.ebook_fluid_layout_cost != null
+              ? Number(data.ebook_fluid_layout_cost)
+              : DEFAULT_PRICING_SETTINGS.ebook_fluid_layout_cost,
           extra_round_cost: Number(data.extra_round_cost),
           extra_printed_sample_cost: Number(data.extra_printed_sample_cost),
           whatsapp_official: data.whatsapp_official || DEFAULT_PRICING_SETTINGS.whatsapp_official,
@@ -736,6 +740,7 @@ export async function saveOrUpdateProject(
             images_to_add: updated.imagesToAdd,
             detected_tables: updated.detectedTables,
             table_specifications: updated.tableSpecifications,
+            include_ebook_fluid_layout: Boolean(updated.includeEbookFluidLayout),
             detected_specs: updated.detectedSpecs,
             client_specs: updated.clientSpecs,
             specs_match: updated.specsMatch,
@@ -890,6 +895,7 @@ export async function createProjectPendingHumanReview(params: {
     imagesToAdd: params.clientSpecs.imagesToAdd,
     detectedTables: params.clientSpecs.tables,
     tableSpecifications: params.clientSpecs.tableSpecifications,
+    includeEbookFluidLayout: Boolean(params.clientSpecs.includeEbookFluidLayout),
     detectedSpecs: params.detectedSpecs,
     clientSpecs: params.clientSpecs,
     specsMatch: false,
@@ -965,6 +971,7 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
   imagesToAdd: number;
   detectedTables: number;
   tableSpecifications: string;
+  includeEbookFluidLayout?: boolean;
   detectedSpecs: ProjectSpecsSnapshot;
   clientSpecs: ProjectSpecsSnapshot;
   specsMatch: boolean;
@@ -1057,6 +1064,7 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     imagesToAdd: params.imagesToAdd,
     detectedTables: params.detectedTables,
     tableSpecifications: params.tableSpecifications,
+    includeEbookFluidLayout: Boolean(params.includeEbookFluidLayout),
     detectedSpecs: params.detectedSpecs,
     clientSpecs: params.clientSpecs,
     specsMatch: params.specsMatch,

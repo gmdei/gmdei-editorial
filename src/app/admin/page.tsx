@@ -631,6 +631,7 @@ export default function AdminDashboardPage() {
       imagesToAdd: selectedProject.imagesToAdd,
       detectedTables: selectedProject.detectedTables,
       tableSpecifications: selectedProject.tableSpecifications,
+      includeEbookFluidLayout: Boolean(selectedProject.includeEbookFluidLayout),
       correctionChannel: selectedProject.correctionChannel,
       currency: selectedProject.currency,
       pricing,
@@ -804,6 +805,7 @@ export default function AdminDashboardPage() {
       | 'image_edit_cost'
       | 'image_insert_cost'
       | 'table_layout_cost'
+      | 'ebook_fluid_layout_cost'
       | 'extra_round_cost'
       | 'extra_printed_sample_cost'
     >,
@@ -829,6 +831,7 @@ export default function AdminDashboardPage() {
       | 'image_edit_cost'
       | 'image_insert_cost'
       | 'table_layout_cost'
+      | 'ebook_fluid_layout_cost'
       | 'extra_round_cost'
       | 'extra_printed_sample_cost'
     >;
@@ -845,6 +848,7 @@ export default function AdminDashboardPage() {
     { key: 'image_edit_cost', label: 'Edición de imagen' },
     { key: 'image_insert_cost', label: 'Imagen nueva' },
     { key: 'table_layout_cost', label: 'Maquetación tabla' },
+    { key: 'ebook_fluid_layout_cost', label: 'Diagramación fluida eBook (EPUB/Kindle)', highlight: true },
     { key: 'extra_round_cost', label: 'Ronda de corrección extra', highlight: true },
     { key: 'extra_printed_sample_cost', label: 'Muestra física extra', highlight: true },
   ];
@@ -976,6 +980,11 @@ export default function AdminDashboardPage() {
                     {formatMoney(selectedProject.totalCost, selectedProject.currency)}
                   </strong>{' '}
                   (50 %: {formatMoney(selectedProject.deposit50, selectedProject.currency)})
+                  {selectedProject.includeEbookFluidLayout && (
+                    <span className="ml-2 inline-flex rounded-full bg-[#F0F6FA] px-2 py-0.5 font-bold text-[#07517A]">
+                      + eBook Fluido (EPUB/Kindle)
+                    </span>
+                  )}
                 </p>
               </div>
 

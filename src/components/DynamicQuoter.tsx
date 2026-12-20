@@ -66,6 +66,7 @@ export default function DynamicQuoter() {
   const [imagesToAdd, setImagesToAdd] = useState<number>(0);
   const [detectedTables, setDetectedTables] = useState<number>(0);
   const [tableSpecifications, setTableSpecifications] = useState<string>('');
+  const [includeEbookFluidLayout, setIncludeEbookFluidLayout] = useState<boolean>(false);
 
   // ETAPA 1 -> Confirmación obligatoria de coincidencia (specs_match) + formulario manual ante discrepancia (client_specs)
   const [specsAgreement, setSpecsAgreement] = useState<'pending' | 'agree' | 'disagree'>('pending');
@@ -280,6 +281,7 @@ export default function DynamicQuoter() {
     tables: detectedTables,
     tableSpecifications,
     bookSize,
+    includeEbookFluidLayout,
   };
 
   const clientSpecsSnapshot: ProjectSpecsSnapshot =
@@ -295,6 +297,7 @@ export default function DynamicQuoter() {
           tables: manualTables,
           tableSpecifications: manualTableSpecs,
           bookSize: manualBookSize,
+          includeEbookFluidLayout,
           clientNotes: manualClientNotes,
         }
       : detectedSpecsSnapshot;
@@ -314,6 +317,7 @@ export default function DynamicQuoter() {
     imagesToAdd: activeSpecs.imagesToAdd,
     detectedTables: activeSpecs.tables,
     tableSpecifications: activeSpecs.tableSpecifications,
+    includeEbookFluidLayout,
     correctionChannel: correctionChannel || 'whatsapp',
     currency: selectedCurrency,
     pricing,
@@ -419,6 +423,7 @@ export default function DynamicQuoter() {
         imagesToAdd: activeSpecs.imagesToAdd,
         detectedTables: activeSpecs.tables,
         tableSpecifications: activeSpecs.tableSpecifications,
+        includeEbookFluidLayout,
         correctionChannel: correctionChannel || 'whatsapp',
         currency: selectedCurrency,
         pricing,
@@ -532,6 +537,7 @@ export default function DynamicQuoter() {
         imagesToAdd: effectiveImagesToAdd,
         detectedTables,
         tableSpecifications,
+        includeEbookFluidLayout,
         detectedSpecs: detectedSpecsSnapshot,
         clientSpecs: detectedSpecsSnapshot,
         specsMatch: true,
@@ -926,6 +932,42 @@ export default function DynamicQuoter() {
                 </div>
               )}
 
+              {/* OPCIÓN DE DIAGRAMACIÓN FLUIDA PARA EBOOK (EPUB / KINDLE REFLOWABLE) */}
+              <div
+                className={`mt-4 rounded-xl border-2 p-4 transition ${
+                  includeEbookFluidLayout
+                    ? 'border-[#07517A] bg-[#F0F6FA]'
+                    : 'border-[#DCE4E4] bg-[#FBFCFD] hover:border-[#07517A]/40'
+                }`}
+              >
+                <label className="flex cursor-pointer items-start gap-3">
+                  <input
+                    type="checkbox"
+                    checked={includeEbookFluidLayout}
+                    onChange={(e) => {
+                      setIncludeEbookFluidLayout(e.target.checked);
+                      setPdfBlobUrl('');
+                    }}
+                    className="mt-1 h-4 w-4 accent-[#E93416]"
+                  />
+                  <div className="flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#07517A] sm:text-sm">
+                        Agregar Diagramación Fluida para eBook (EPUB / Kindle Reflowable)
+                      </span>
+                      <span className="rounded-full bg-[#E93416]/10 px-2.5 py-0.5 text-xs font-bold text-[#E93416]">
+                        + {formatMoney(breakdown.ebookFluidUnitCost, selectedCurrency)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-[#526C7A]">
+                      Texto fluido adaptable a Kindle, Apple Books, Kobo, tablets y móviles, con
+                      índice interactivo navegable, ajuste dinámico de tipografía y empaquetado
+                      EPUB / KDP listo para publicar.
+                    </p>
+                  </div>
+                </label>
+              </div>
+
               {/* CONFIRMACIÓN OBLIGATORIA DE ETAPA 1 */}
               <div className="mt-6 rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-5">
                 <p className="text-xs font-bold uppercase tracking-wider text-[#E93416]">
@@ -1029,6 +1071,9 @@ export default function DynamicQuoter() {
                           <option value="14 x 21 cm (Novela / Ensayo)">14 × 21 cm (Novela / Ensayo)</option>
                           <option value="15 x 21 cm (Estándar Editorial)">15 × 21 cm (Estándar Editorial)</option>
                           <option value="17 x 24 cm (Académico / Técnico)">17 × 24 cm (Académico / Técnico)</option>
+                          <option value="eBook Fluido (EPUB / Kindle Reflowable)">
+                            eBook Fluido (EPUB / Kindle Reflowable)
+                          </option>
                         </select>
                       </div>
 
@@ -1312,12 +1357,20 @@ export default function DynamicQuoter() {
                       id="bookSize"
                       name="bookSize"
                       value={bookSize}
-                      onChange={(e) => setBookSize(e.target.value)}
+                      onChange={(e) => {
+                        setBookSize(e.target.value);
+                        if (e.target.value.includes('eBook Fluido')) {
+                          setIncludeEbookFluidLayout(true);
+                        }
+                      }}
                       className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm"
                     >
                       <option value="14 x 21 cm (Novela / Ensayo)">14 × 21 cm (Novela / Ensayo)</option>
                       <option value="15 x 21 cm (Estándar Editorial)">15 × 21 cm (Estándar Editorial)</option>
                       <option value="17 x 24 cm (Académico / Técnico)">17 × 24 cm (Académico / Técnico)</option>
+                      <option value="eBook Fluido (EPUB / Kindle Reflowable)">
+                        eBook Fluido (EPUB / Kindle Reflowable)
+                      </option>
                     </select>
                   </div>
                 </div>
@@ -1748,6 +1801,14 @@ export default function DynamicQuoter() {
                     )}
                   </span>
                 </div>
+                {includeEbookFluidLayout && (
+                  <div className="flex justify-between text-[#07517A]">
+                    <span className="font-semibold">Diagramación fluida eBook (EPUB/Kindle)</span>
+                    <span className="font-bold">
+                      {formatMoney(breakdown.ebookFluidCost, selectedCurrency)}
+                    </span>
+                  </div>
+                )}
 
                 <div className="border-t border-[#DCE4E4] pt-3">
                   <div className="flex items-baseline justify-between gap-2">

@@ -911,6 +911,7 @@ export default function MiProyectoPage() {
             <div>
               <p className="text-xs font-bold uppercase tracking-widest text-[#E93416]">
                 CÓDIGO: {project.code} · AUTOR: {project.clientName}
+                {project.includeEbookFluidLayout ? ' · + EBOOK FLUIDO (EPUB/KINDLE)' : ''}
               </p>
               <h1 className="font-editorial text-2xl font-bold text-[#07517A] sm:text-3xl">
                 Seguimiento Secuencial de tus 11 Etapas
