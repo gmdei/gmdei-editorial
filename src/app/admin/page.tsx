@@ -24,6 +24,7 @@ import {
   AuthSessionUser,
   DEFAULT_ADMIN_PRIVATE_GOAL,
   authenticateUser,
+  buildWhatsAppSendUrl,
   createAuditLogEntry,
   deleteAllDemoProjects,
   deleteProjectById,
@@ -34,6 +35,7 @@ import {
   getBlockingPreviousStage,
   getLocalProjects,
   isStageUnlocked,
+  normalizeWhatsAppPhone,
   saveAdminPrivateGoalSettings,
   saveEmittedQuoteProject,
   saveOrUpdateProject,
@@ -2885,15 +2887,35 @@ export default function AdminDashboardPage() {
 
               <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
                 <label htmlFor="officialWhatsapp" className="block text-xs font-bold text-[#E93416]">
-                  WhatsApp Oficial gmDEI
+                  WhatsApp Oficial gmDEI (con código de país, ej. 1809...)
                 </label>
                 <input
                   id="officialWhatsapp"
                   type="text"
                   value={pricing.whatsapp_official}
                   onChange={(e) => setPricing({ ...pricing, whatsapp_official: e.target.value })}
+                  placeholder="Ej. 18095551234"
                   className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold"
                 />
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-[#526C7A]">
+                    Formato internacional:{' '}
+                    <strong className="font-mono text-[#07517A]">
+                      +{normalizeWhatsAppPhone(pricing.whatsapp_official) || 'Sin número'}
+                    </strong>
+                  </span>
+                  <a
+                    href={buildWhatsAppSendUrl(
+                      pricing.whatsapp_official,
+                      'Prueba de conexión WhatsApp Administrador gmDEI Editorial ✓'
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold text-[#1E634B] underline hover:text-[#07517A]"
+                  >
+                    Probar WhatsApp →
+                  </a>
+                </div>
               </div>
 
               <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">

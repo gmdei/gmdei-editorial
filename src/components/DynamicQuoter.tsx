@@ -19,9 +19,11 @@ import { analyzeEditorialFile, FileAnalysisResult } from '@/lib/file-analyzer';
 import { calculateQuoteBreakdown, generateContractPdfBytes } from '@/lib/pdf-contract';
 import {
   buildAdminPaymentReviewUrl,
+  buildWhatsAppSendUrl,
   createProjectPendingHumanReview,
   fetchPricingSettings,
   getActiveProjectsCalendarWindows,
+  normalizeWhatsAppPhone,
   registerClientAndCreateProjectAfterPayment,
   saveEmittedQuoteProject,
   uploadEvidenceFile,
@@ -137,7 +139,10 @@ export default function DynamicQuoter() {
     deposit50?: number;
     currency?: CurrencyCode;
     whatsappUrl?: string;
+    whatsappPhoneDisplay?: string;
+    whatsappMessage?: string;
   } | null>(null);
+  const [waMsgCopied, setWaMsgCopied] = useState<boolean>(false);
 
   useEffect(() => {
     const randomNum = Math.floor(1000 + Math.random() * 9000);
@@ -766,13 +771,18 @@ export default function DynamicQuoter() {
         reviewLink,
       ].join('\n');
 
-      const waUrl = `https://wa.me/${(
-        latestPricing.whatsapp_official || pricing.whatsapp_official
-      ).replace(/\D/g, '')}?text=${encodeURIComponent(waMessage)}`;
+      const rawAdminPhone = latestPricing.whatsapp_official || pricing.whatsapp_official;
+      const normalizedAdminPhone = normalizeWhatsAppPhone(rawAdminPhone);
+      const waUrl = buildWhatsAppSendUrl(rawAdminPhone, waMessage);
 
-      // Abrir WhatsApp hacia el administrador automáticamente (y ofrecer botón directo en el modal)
-      window.open(waUrl, '_blank', 'noopener,noreferrer');
+      // Intentar abrir WhatsApp (en móviles Safari/Chrome el modal ofrece además el botón directo)
+      try {
+        window.open(waUrl, '_blank', 'noopener,noreferrer');
+      } catch {
+        // El usuario puede pulsar el botón directo en el modal
+      }
 
+      setWaMsgCopied(false);
       setResultModal({
         mode: 'payment_validation',
         email: project.clientEmail,
@@ -781,9 +791,15 @@ export default function DynamicQuoter() {
         deposit50: project.deposit50,
         currency: project.currency,
         whatsappUrl: waUrl,
+        whatsappPhoneDisplay: normalizedAdminPhone ? `+${normalizedAdminPhone}` : 'Sin número configurado',
+        whatsappMessage: waMessage,
       });
-    } catch {
-      setFormError('No se pudo registrar el comprobante de transferencia. Intenta nuevamente.');
+    } catch (err) {
+      setFormError(
+        err instanceof Error && err.message
+          ? `No se pudo registrar el comprobante: ${err.message}`
+          : 'No se pudo registrar el comprobante de transferencia. Intenta nuevamente.'
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -2267,15 +2283,35 @@ export default function DynamicQuoter() {
 
               <div className="mt-5 flex flex-col gap-2.5">
                 {resultModal.whatsappUrl && (
-                  <a
-                    href={resultModal.whatsappUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#28765A] py-3 text-sm font-bold text-white transition hover:bg-[#1e634b]"
-                  >
-                    <MessageCircle className="h-4 w-4" aria-hidden="true" />
-                    Enviar comprobante por WhatsApp a gmDEI →
-                  </a>
+                  <>
+                    <a
+                      href={resultModal.whatsappUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#25D366] px-4 py-3 text-sm font-extrabold text-[#0B2B18] transition hover:bg-[#20bd5b]"
+                    >
+                      <MessageCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      Enviar comprobante por WhatsApp ({resultModal.whatsappPhoneDisplay}) →
+                    </a>
+                    {resultModal.whatsappMessage && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(resultModal.whatsappMessage || '');
+                            setWaMsgCopied(true);
+                          } catch {
+                            // Sin portapapeles
+                          }
+                        }}
+                        className="min-h-[42px] w-full rounded-xl border border-[#DCE4E4] bg-[#F8FAFC] py-2 text-xs font-bold text-[#07517A] hover:bg-[#F0F6FA]"
+                      >
+                        {waMsgCopied
+                          ? '✓ Mensaje copiado (pégalo en WhatsApp)'
+                          : 'Copiar mensaje para enviar manualmente por WhatsApp'}
+                      </button>
+                    )}
+                  </>
                 )}
 
                 <button

@@ -21,6 +21,7 @@ import {
   AuthSessionUser,
   authenticateUser,
   buildAdminPaymentReviewUrl,
+  buildWhatsAppSendUrl,
   createAuditLogEntry,
   fetchPricingSettings,
   getActiveProjectsCalendarWindows,
@@ -28,6 +29,7 @@ import {
   getBlockingPreviousStage,
   getProjectForAuthenticatedClient,
   isStageUnlocked,
+  normalizeWhatsAppPhone,
   saveOrUpdateProject,
   setActiveSession,
   uploadEvidenceFile,
@@ -131,6 +133,10 @@ export default function MiProyectoPage() {
   const [portalStrict50Checked, setPortalStrict50Checked] = useState<boolean>(false);
   const [portalProofFile, setPortalProofFile] = useState<File | null>(null);
   const [isUploadingProof, setIsUploadingProof] = useState<boolean>(false);
+  const [lastWhatsAppProofUrl, setLastWhatsAppProofUrl] = useState<string>('');
+  const [lastWhatsAppProofMsg, setLastWhatsAppProofMsg] = useState<string>('');
+  const [lastWhatsAppPhoneLabel, setLastWhatsAppPhoneLabel] = useState<string>('');
+  const [portalWaCopied, setPortalWaCopied] = useState<boolean>(false);
 
   // Etapa 4: Correcciones geolocalizadas (Antes / Después / Ambos + Página + Nota)
   const [showStage4CorrectionForm, setShowStage4CorrectionForm] = useState<boolean>(false);
@@ -413,17 +419,22 @@ export default function MiProyectoPage() {
         `🔎 *Ver imagen y APROBAR o NEGAR ingreso al banco:*`,
         reviewLink,
       ].join('\n');
-      window.open(
-        `https://wa.me/${(latestPricing.whatsapp_official || pricing.whatsapp_official).replace(
-          /\D/g,
-          ''
-        )}?text=${encodeURIComponent(waMsg)}`,
-        '_blank',
-        'noopener,noreferrer'
-      );
+      const rawAdminPhone = latestPricing.whatsapp_official || pricing.whatsapp_official;
+      const normalizedPhone = normalizeWhatsAppPhone(rawAdminPhone);
+      const waUrl = buildWhatsAppSendUrl(rawAdminPhone, waMsg);
+      setLastWhatsAppProofUrl(waUrl);
+      setLastWhatsAppProofMsg(waMsg);
+      setLastWhatsAppPhoneLabel(normalizedPhone ? `+${normalizedPhone}` : 'gmDEI');
+      setPortalWaCopied(false);
+
+      try {
+        window.open(waUrl, '_blank', 'noopener,noreferrer');
+      } catch {
+        // Fallback: botón directo visible en pantalla
+      }
 
       setStatusBanner(
-        '✓ Comprobante del 50 % guardado y enviado a WhatsApp de gmDEI. El paso a Etapa 4 se activará al validarse en /admin.'
+        '✓ Comprobante del 50 % guardado. Pulsa el botón verde de WhatsApp abajo si no se abrió automáticamente.'
       );
     } catch (err) {
       setStatusBanner(err instanceof Error ? err.message : 'Error al subir el comprobante.');
@@ -759,9 +770,7 @@ export default function MiProyectoPage() {
     const messageBody = `${roundCode}\nObra: "${project.bookTitle}"\nCliente: ${project.clientName}\nObservaciones: ${noteText}`;
     if (project.correctionChannel === 'whatsapp') {
       window.open(
-        `https://wa.me/${pricing.whatsapp_official.replace(/\D/g, '')}?text=${encodeURIComponent(
-          messageBody
-        )}`,
+        buildWhatsAppSendUrl(pricing.whatsapp_official, messageBody),
         '_blank',
         'noopener,noreferrer'
       );
@@ -954,6 +963,43 @@ export default function MiProyectoPage() {
                   valide tu transferencia bancaria en <code>/admin</code>.
                 </p>
               </div>
+            </div>
+          </div>
+        )}
+
+        {lastWhatsAppProofUrl && (
+          <div
+            role="status"
+            className="mb-6 rounded-2xl border-2 border-[#28765A] bg-[#E8F2ED] p-5 text-[#1E634B] space-y-3"
+          >
+            <p className="text-sm font-extrabold">
+              ✓ Comprobante guardado · Envíalo ahora al WhatsApp del administrador (
+              {lastWhatsAppPhoneLabel})
+            </p>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <a
+                href={lastWhatsAppProofUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#25D366] px-5 py-3 text-sm font-extrabold text-[#0B2B18] shadow-xs hover:bg-[#20bd5b]"
+              >
+                <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                Abrir WhatsApp y enviar comprobante →
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(lastWhatsAppProofMsg);
+                    setPortalWaCopied(true);
+                  } catch {
+                    // Sin portapapeles
+                  }
+                }}
+                className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-[#28765A] bg-white px-4 py-3 text-xs font-bold text-[#1E634B]"
+              >
+                {portalWaCopied ? '✓ Mensaje copiado' : 'Copiar mensaje'}
+              </button>
             </div>
           </div>
         )}

@@ -789,7 +789,35 @@ export function getLocalProjects(): EditorialProject[] {
 
 export function saveLocalProjects(projects: EditorialProject[]): void {
   if (typeof window === 'undefined') return;
-  localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(projects));
+  try {
+    localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(projects));
+  } catch {
+    // Si una imagen pesada llena la cuota de 5 MB de localStorage, limpiar data URLs
+    // duplicados en auditLogs (manteniendo paymentProofUrl intacto) y reintentar.
+    try {
+      const compacted = projects.map((p) => ({
+        ...p,
+        auditLogs: (p.auditLogs || []).map((log) =>
+          log.evidenceUrl && log.evidenceUrl.startsWith('data:')
+            ? { ...log, evidenceUrl: '' }
+            : log
+        ),
+      }));
+      localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(compacted));
+    } catch {
+      // Último recurso: recortar imágenes antiguas de proyectos previos manteniendo el más reciente
+      try {
+        const trimmed = projects.map((p, idx) =>
+          idx > 0 && p.paymentProofUrl && p.paymentProofUrl.startsWith('data:')
+            ? { ...p, paymentProofUrl: '' }
+            : p
+        );
+        localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(trimmed));
+      } catch {
+        // Evitar que una cuota llena bloquee el envío del comprobante por WhatsApp
+      }
+    }
+  }
 }
 
 export async function deleteProjectById(projectId: string): Promise<EditorialProject[]> {
@@ -834,8 +862,97 @@ export async function deleteAllDemoProjects(): Promise<EditorialProject[]> {
 }
 
 /**
+ * Normaliza un número de WhatsApp a formato internacional solo dígitos (ej. 18095551234).
+ * Si recibe un número de 10 dígitos de República Dominicana (809/829/849), antepone "1" automáticamente.
+ */
+export function normalizeWhatsAppPhone(rawPhone?: string): string {
+  if (!rawPhone) return '';
+  let digits = rawPhone.replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  // Números locales de 10 dígitos de República Dominicana (809 / 829 / 849) -> anteponer código país 1
+  if (digits.length === 10 && /^(809|829|849)/.test(digits)) {
+    digits = `1${digits}`;
+  }
+  return digits;
+}
+
+/**
+ * Construye una URL de WhatsApp compatible con iOS Safari, Android Chrome y WhatsApp Web.
+ */
+export function buildWhatsAppSendUrl(rawPhone: string | undefined, message: string): string {
+  const cleanPhone = normalizeWhatsAppPhone(rawPhone);
+  const encodedText = encodeURIComponent(message);
+  if (cleanPhone && cleanPhone.length >= 10) {
+    return `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedText}`;
+  }
+  return `https://api.whatsapp.com/send?text=${encodedText}`;
+}
+
+/**
+ * Comprime una imagen (captura o foto de transferencia) a JPEG legible (~60-140 KB)
+ * para evitar desbordar los 5 MB de localStorage en móviles y acelerar la subida.
+ */
+async function compressImageToDataUrl(file: File): Promise<string> {
+  if (typeof window === 'undefined' || !file.type.startsWith('image/')) {
+    return new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  }
+
+  return new Promise<string>((resolve) => {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 1080;
+        let width = img.naturalWidth || img.width;
+        let height = img.naturalHeight || img.height;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.72);
+          URL.revokeObjectURL(objectUrl);
+          resolve(compressed);
+          return;
+        }
+      } catch {
+        // Fallback a FileReader
+      }
+      URL.revokeObjectURL(objectUrl);
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    };
+    img.src = objectUrl;
+  });
+}
+
+/**
  * Sube un comprobante o archivo de etapa a Supabase Storage (si está configurado)
- * o retorna un Data URL seguro para respaldo local.
+ * o retorna un Data URL comprimido y seguro para respaldo local.
  */
 export async function uploadEvidenceFile(
   file: File,
@@ -856,17 +973,11 @@ export async function uploadEvidenceFile(
         }
       }
     } catch {
-      // Continúa a Data URL local
+      // Continúa a Data URL comprimido local
     }
   }
 
-  const dataUrl = await new Promise<string>((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-    reader.onerror = () => resolve('');
-    reader.readAsDataURL(file);
-  });
-
+  const dataUrl = await compressImageToDataUrl(file);
   return { url: dataUrl || `/evidences/${safeName}`, fileName: file.name };
 }
 
