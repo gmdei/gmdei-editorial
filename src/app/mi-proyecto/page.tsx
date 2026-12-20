@@ -22,6 +22,7 @@ import {
   authenticateUser,
   createAuditLogEntry,
   fetchPricingSettings,
+  getActiveProjectsCalendarWindows,
   getActiveSession,
   getBlockingPreviousStage,
   getProjectForAuthenticatedClient,
@@ -30,6 +31,11 @@ import {
   setActiveSession,
   uploadEvidenceFile,
 } from '@/lib/supabase';
+import {
+  calculateEstimatedDeliveryDR,
+  parseDateKey,
+} from '@/lib/dr-calendar';
+import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import { withBasePath } from '@/lib/audiobooks-config';
 import {
   AlertTriangle,
@@ -106,6 +112,7 @@ export default function MiProyectoPage() {
   const [session, setSession] = useState<AuthSessionUser | null>(null);
   const [project, setProject] = useState<EditorialProject | null>(null);
   const [pricing, setPricing] = useState<PricingSettings>(DEFAULT_PRICING_SETTINGS);
+  const [clientToday, setClientToday] = useState<Date | null>(null);
 
   // Estado de Login
   const [loginEmail, setLoginEmail] = useState<string>('camila@ejemplo.bo');
@@ -146,6 +153,7 @@ export default function MiProyectoPage() {
   };
 
   useEffect(() => {
+    setClientToday(new Date());
     loadClientContext();
   }, []);
 
@@ -343,6 +351,8 @@ export default function MiProyectoPage() {
 
     setIsUploadingProof(true);
     try {
+      const latestPricing = await fetchPricingSettings();
+      setPricing(latestPricing);
       const uploaded = await uploadEvidenceFile(portalProofFile, `payment-proofs/${project.code}`);
       const nowIso = new Date().toISOString();
 
@@ -385,9 +395,10 @@ export default function MiProyectoPage() {
         `• Comprobante: ${uploaded.fileName}`,
       ].join('\n');
       window.open(
-        `https://wa.me/${pricing.whatsapp_official.replace(/\D/g, '')}?text=${encodeURIComponent(
-          waMsg
-        )}`,
+        `https://wa.me/${(latestPricing.whatsapp_official || pricing.whatsapp_official).replace(
+          /\D/g,
+          ''
+        )}?text=${encodeURIComponent(waMsg)}`,
         '_blank',
         'noopener,noreferrer'
       );
@@ -883,6 +894,29 @@ export default function MiProyectoPage() {
           </div>
         )}
 
+        {project.projectStatus === 'quoted' && !project.paymentSubmittedAt && (
+          <div
+            role="status"
+            className="mb-6 rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-5 text-[#193847]"
+          >
+            <div className="flex items-start gap-3">
+              <Upload className="mt-0.5 h-6 w-6 shrink-0 text-[#E93416]" aria-hidden="true" />
+              <div>
+                <h2 className="font-editorial text-lg font-bold text-[#07517A]">
+                  Cotización Emitida · Sube tu comprobante del 50 % para iniciar la producción
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed sm:text-sm">
+                  Tu cotización en <strong>{project.currency}</strong> ya está activa. Selecciona la{' '}
+                  <strong>Etapa 03</strong> abajo para cargar la foto de tu transferencia del 50 % (
+                  <strong>{formatMoney(project.deposit50, project.currency)}</strong>) y enviarla
+                  automáticamente al WhatsApp oficial de gmDEI (
+                  <code>+{pricing.whatsapp_official}</code>).
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {project.projectStatus === 'pending_payment_validation' && !project.paymentValidated && (
           <div
             role="status"
@@ -904,6 +938,140 @@ export default function MiProyectoPage() {
             </div>
           </div>
         )}
+
+        {/* LÍNEA DE TIEMPO DEL PROYECTO Y TIEMPO ESTIMADO DE ENTREGA (FERIADOS SANTO DOMINGO RD) */}
+        {(() => {
+          const activeWindows = getActiveProjectsCalendarWindows();
+          const deliveryInfo = calculateEstimatedDeliveryDR({
+            startDate: clientToday || new Date(2026, 11, 20, 12, 0, 0),
+            budgetedHours: project.budgetedHours || 16,
+            workedHours: (project.workedSeconds || 0) / 3600,
+            dailyCapacityHours: pricing.daily_available_hours || 8,
+            saturdayHours: pricing.saturday_available_hours || 0,
+            activeProjectsInQueue: Math.max(0, activeWindows.length - 1),
+          });
+          const targetDateKey =
+            project.estimatedDeliveryDate || deliveryInfo.estimatedDeliveryDateKey;
+          const formattedDelivery = parseDateKey(targetDateKey).toLocaleDateString('es-DO', {
+            weekday: 'long',
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+          });
+          const approvedCount = project.stages.filter((s) => s.status === 'approved').length;
+          const completionPct = Math.round((approvedCount / EDITORIAL_STAGES_11.length) * 100);
+
+          return (
+            <section
+              aria-label="Línea de tiempo y entrega estimada"
+              className="mb-8 rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#EEF2F6] pb-4">
+                <div>
+                  <span className="font-mono text-[11px] font-bold uppercase tracking-widest text-[#E93416]">
+                    LÍNEA DE TIEMPO Y ENTREGA ESTIMADA · CALENDARIO SANTO DOMINGO (RD)
+                  </span>
+                  <h2 className="font-editorial mt-1 text-xl font-bold text-[#07517A] sm:text-2xl">
+                    Avance Global: {approvedCount} de 11 Etapas Completadas ({completionPct} %)
+                  </h2>
+                </div>
+
+                <div className="rounded-xl border-2 border-[#28765A]/40 bg-[#E8F2ED] px-4 py-2.5 text-right">
+                  <span className="block text-[10px] font-bold uppercase tracking-wider text-[#1E634B]">
+                    Tiempo Estimado de Entrega
+                  </span>
+                  <span className="block text-sm font-bold capitalize text-[#07517A]">
+                    {project.projectStatus === 'completed'
+                      ? '✓ Proyecto Entregado y Finalizado'
+                      : formattedDelivery}
+                  </span>
+                  {project.projectStatus !== 'completed' && (
+                    <span className="block text-[11px] font-semibold text-[#1E634B]">
+                      ~{deliveryInfo.workingDaysRemaining} días laborables RD restantes ·{' '}
+                      {deliveryInfo.remainingHours}h estimadas
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Barra de progreso visual */}
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#EEF2F6]">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#07517A] via-[#28765A] to-[#E93416] transition-all duration-500"
+                  style={{ width: `${completionPct}%` }}
+                />
+              </div>
+
+              {/* Línea de tiempo horizontal de las 11 etapas */}
+              <div className="overflow-x-auto pb-2">
+                <ol className="flex min-w-[780px] items-start justify-between gap-2">
+                  {EDITORIAL_STAGES_11.map((st) => {
+                    const stState = project.stages.find((s) => s.id === st.id);
+                    const isDone = stState?.status === 'approved';
+                    const isCurrent = st.id === project.currentStage && !isDone;
+                    return (
+                      <li key={st.id} className="flex flex-1 flex-col items-center text-center">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStageId(st.id)}
+                          className={`flex h-9 w-9 items-center justify-center rounded-full border-2 font-mono text-xs font-bold transition ${
+                            isDone
+                              ? 'border-[#28765A] bg-[#28765A] text-white'
+                              : isCurrent
+                              ? 'border-[#E93416] bg-[#FFF5F2] text-[#E93416] ring-4 ring-[#E93416]/15'
+                              : 'border-[#CBD5E1] bg-slate-50 text-slate-400'
+                          }`}
+                        >
+                          {isDone ? '✓' : st.id}
+                        </button>
+                        <span
+                          className={`mt-2 line-clamp-2 max-w-[82px] text-[10px] font-bold leading-tight ${
+                            isDone
+                              ? 'text-[#1E634B]'
+                              : isCurrent
+                              ? 'text-[#E93416]'
+                              : 'text-[#526C7A]'
+                          }`}
+                        >
+                          {st.title.split(' ').slice(0, 3).join(' ')}
+                        </span>
+                        <span className="mt-0.5 font-mono text-[9px] text-[#64748B]">
+                          {stState?.approvedAt
+                            ? new Date(stState.approvedAt).toLocaleDateString('es-DO', {
+                                day: '2-digit',
+                                month: 'short',
+                              })
+                            : isCurrent
+                            ? 'En curso'
+                            : 'Pendiente'}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
+
+              {/* Calendario RD desplegable para que el cliente consulte feriados y carga anónima */}
+              <details className="editorial-disclosure rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
+                <summary className="text-xs font-bold text-[#07517A]">
+                  Ver calendario de días y horas disponibles (Feriados de Santo Domingo · Sin
+                  nombres de otros proyectos)
+                </summary>
+                <div className="mt-3">
+                  <AvailabilityCalendarDR
+                    activeProjectsWindows={activeWindows}
+                    dailyCapacityHours={pricing.daily_available_hours || 8}
+                    saturdayHours={pricing.saturday_available_hours || 0}
+                    estimatedDeliveryDateKey={targetDateKey}
+                    estimatedWorkingDays={deliveryInfo.workingDaysRemaining}
+                    budgetedHours={project.budgetedHours}
+                    compact
+                  />
+                </div>
+              </details>
+            </section>
+          );
+        })()}
 
         {/* TABLERO SUPERIOR DE CONTADORES 3 / 6 / 3 Y CANAL ÚNICO */}
         <section aria-label="Contadores de revisiones y límites" className="mb-8">

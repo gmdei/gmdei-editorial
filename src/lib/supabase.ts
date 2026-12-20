@@ -20,6 +20,11 @@ import {
   formatMoney,
   getExchangeRateForCurrency,
 } from './editorial-data';
+import {
+  calculateEstimatedDeliveryDR,
+  estimateBudgetedHours,
+  toDateKey,
+} from './dr-calendar';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -277,6 +282,25 @@ function normalizeProject(raw: EditorialProject): EditorialProject {
     normalizedStages.find((s) => s.status !== 'approved' && s.status !== 'locked')?.id ||
     (normalizedStages.every((s) => s.status === 'approved') ? 11 : 1);
 
+  const estBudgeted =
+    typeof raw.budgetedHours === 'number' && raw.budgetedHours > 0
+      ? raw.budgetedHours
+      : estimateBudgetedHours({
+          pages: raw.detectedPages || 120,
+          entryCondition: raw.entryCondition || 'word_ready',
+          images: raw.detectedImages || 0,
+          tables: raw.detectedTables || 0,
+          includeEbookFluidLayout: Boolean(raw.includeEbookFluidLayout),
+        });
+  const workedSecs =
+    typeof raw.workedSeconds === 'number' && raw.workedSeconds >= 0 ? raw.workedSeconds : 0;
+  const startKey = raw.estimatedStartDate || toDateKey(new Date(raw.createdAt || Date.now()));
+  const deliveryCalc = calculateEstimatedDeliveryDR({
+    startDate: new Date(raw.createdAt || Date.now()),
+    budgetedHours: estBudgeted,
+    workedHours: workedSecs / 3600,
+  });
+
   return {
     ...raw,
     currency: (raw.currency as CurrencyCode) || 'USD',
@@ -291,6 +315,11 @@ function normalizeProject(raw: EditorialProject): EditorialProject {
     paymentValidated:
       typeof raw.paymentValidated === 'boolean' ? raw.paymentValidated : Boolean(raw.depositPaid),
     stage4Corrections: Array.isArray(raw.stage4Corrections) ? raw.stage4Corrections : [],
+    budgetedHours: estBudgeted,
+    workedSeconds: workedSecs,
+    workSessions: Array.isArray(raw.workSessions) ? raw.workSessions : [],
+    estimatedStartDate: startKey,
+    estimatedDeliveryDate: raw.estimatedDeliveryDate || deliveryCalc.estimatedDeliveryDateKey,
     stages: normalizedStages,
     addendums: Array.isArray(raw.addendums) ? raw.addendums : [],
     logs: Array.isArray(raw.logs) ? raw.logs : [],
@@ -389,6 +418,14 @@ function getDemoSeedProjects(): EditorialProject[] {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '978-9917-0-4821-3',
     stage10UppercaseApproval: '',
+    budgetedHours: 24,
+    workedSeconds: 7200,
+    workSessions: [],
+    estimatedStartDate: toDateKey(new Date()),
+    estimatedDeliveryDate: calculateEstimatedDeliveryDR({
+      budgetedHours: 24,
+      workedHours: 2,
+    }).estimatedDeliveryDateKey,
     stages: stages1,
     addendums: [],
     logs: [],
@@ -504,6 +541,13 @@ function getDemoSeedProjects(): EditorialProject[] {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '',
     stage10UppercaseApproval: '',
+    budgetedHours: 22,
+    workedSeconds: 0,
+    workSessions: [],
+    estimatedStartDate: toDateKey(new Date()),
+    estimatedDeliveryDate: calculateEstimatedDeliveryDR({
+      budgetedHours: 22,
+    }).estimatedDeliveryDateKey,
     stages: buildInitialStagesState('pdf', {
       specsMatch: false,
       currency: 'DOP',
@@ -577,6 +621,14 @@ export async function fetchPricingSettings(): Promise<PricingSettings> {
             ...DEFAULT_EXCHANGE_RATES,
             ...(data.exchange_rates || {}),
           },
+          daily_available_hours:
+            data.daily_available_hours != null
+              ? Number(data.daily_available_hours)
+              : DEFAULT_PRICING_SETTINGS.daily_available_hours,
+          saturday_available_hours:
+            data.saturday_available_hours != null
+              ? Number(data.saturday_available_hours)
+              : DEFAULT_PRICING_SETTINGS.saturday_available_hours,
         };
       }
     } catch {
@@ -787,6 +839,11 @@ export async function saveOrUpdateProject(
             stage10_uppercase_approval: updated.stage10UppercaseApproval,
             stage10_approved_at: updated.stage10ApprovedAt || null,
             final_logbook_generated_at: updated.finalLogbookGeneratedAt || null,
+            budgeted_hours: updated.budgetedHours,
+            worked_seconds: updated.workedSeconds,
+            work_sessions: updated.workSessions,
+            estimated_start_date: updated.estimatedStartDate || '',
+            estimated_delivery_date: updated.estimatedDeliveryDate || '',
             stages_state: updated.stages,
             extra_addendums: updated.addendums,
             updated_at: updated.updatedAt,
@@ -943,6 +1000,25 @@ export async function createProjectPendingHumanReview(params: {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '',
     stage10UppercaseApproval: '',
+    budgetedHours: estimateBudgetedHours({
+      pages: params.clientSpecs.pages,
+      entryCondition: params.clientSpecs.entryCondition,
+      images: params.clientSpecs.images,
+      tables: params.clientSpecs.tables,
+      includeEbookFluidLayout: Boolean(params.clientSpecs.includeEbookFluidLayout),
+    }),
+    workedSeconds: 0,
+    workSessions: [],
+    estimatedStartDate: toDateKey(new Date()),
+    estimatedDeliveryDate: calculateEstimatedDeliveryDR({
+      budgetedHours: estimateBudgetedHours({
+        pages: params.clientSpecs.pages,
+        entryCondition: params.clientSpecs.entryCondition,
+        images: params.clientSpecs.images,
+        tables: params.clientSpecs.tables,
+        includeEbookFluidLayout: Boolean(params.clientSpecs.includeEbookFluidLayout),
+      }),
+    }).estimatedDeliveryDateKey,
     stages: buildInitialStagesState(params.clientSpecs.entryCondition, {
       specsMatch: false,
       currency: params.currency,
@@ -1124,6 +1200,25 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '978-9917-0-9102-8',
     stage10UppercaseApproval: '',
+    budgetedHours: estimateBudgetedHours({
+      pages: params.detectedPages,
+      entryCondition: params.entryCondition,
+      images: params.detectedImages,
+      tables: params.detectedTables,
+      includeEbookFluidLayout: Boolean(params.includeEbookFluidLayout),
+    }),
+    workedSeconds: 0,
+    workSessions: [],
+    estimatedStartDate: toDateKey(new Date()),
+    estimatedDeliveryDate: calculateEstimatedDeliveryDR({
+      budgetedHours: estimateBudgetedHours({
+        pages: params.detectedPages,
+        entryCondition: params.entryCondition,
+        images: params.detectedImages,
+        tables: params.detectedTables,
+        includeEbookFluidLayout: Boolean(params.includeEbookFluidLayout),
+      }),
+    }).estimatedDeliveryDateKey,
     stages: buildInitialStagesState(params.entryCondition, {
       specsMatch: true,
       paymentSubmitted: true,
@@ -1264,4 +1359,209 @@ export function getProjectForAuthenticatedClient(
         (session.projectCode && p.code === session.projectCode)
     ) || null
   );
+}
+
+/**
+ * Registra o actualiza automáticamente cualquier cotización emitida en PDF para que
+ * aparezca de inmediato en /admin (sin perder cotizaciones emitidas antes del depósito del 50 %).
+ */
+export async function saveEmittedQuoteProject(params: {
+  projectCode: string;
+  clientName: string;
+  clientEmail: string;
+  clientPhone: string;
+  password?: string;
+  bookTitle: string;
+  bookSize: string;
+  entryCondition: EntryConditionId;
+  detectedPages: number;
+  detectedImages: number;
+  wantsImageEditing: boolean;
+  imagesToAdd: number;
+  detectedTables: number;
+  tableSpecifications: string;
+  includeEbookFluidLayout?: boolean;
+  detectedSpecs: ProjectSpecsSnapshot;
+  clientSpecs: ProjectSpecsSnapshot;
+  specsMatch: boolean;
+  correctionChannel: CorrectionChannel;
+  currency: CurrencyCode;
+  exchangeRate: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  discountReason?: string;
+  discountAmountApplied?: number;
+  totalCost: number;
+  deposit50: number;
+  estimatedDeliveryDate?: string;
+  budgetedHours?: number;
+}): Promise<EditorialProject> {
+  const existingList = getLocalProjects();
+  const existing = existingList.find((p) => p.code === params.projectCode);
+  const condObj =
+    ENTRY_CONDITIONS_LADDER.find((c) => c.id === params.entryCondition) ||
+    ENTRY_CONDITIONS_LADDER[0];
+  const nowIso = new Date().toISOString();
+
+  const estHours =
+    params.budgetedHours && params.budgetedHours > 0
+      ? params.budgetedHours
+      : estimateBudgetedHours({
+          pages: params.detectedPages,
+          entryCondition: params.entryCondition,
+          images: params.detectedImages,
+          tables: params.detectedTables,
+          includeEbookFluidLayout: Boolean(params.includeEbookFluidLayout),
+        });
+
+  const estDelivery =
+    params.estimatedDeliveryDate ||
+    calculateEstimatedDeliveryDR({
+      budgetedHours: estHours,
+      activeProjectsInQueue: getActiveProjectsCalendarWindows().length,
+    }).estimatedDeliveryDateKey;
+
+  const quoteProject: EditorialProject = existing
+    ? {
+        ...existing,
+        clientName: params.clientName.trim() || existing.clientName,
+        clientEmail: params.clientEmail.trim().toLowerCase() || existing.clientEmail,
+        clientPhone: params.clientPhone.trim() || existing.clientPhone,
+        bookTitle: params.bookTitle.trim() || existing.bookTitle,
+        bookSize: params.bookSize,
+        entryCondition: params.entryCondition,
+        entryLevelBadge: condObj.badge,
+        detectedPages: params.detectedPages,
+        detectedImages: params.detectedImages,
+        wantsImageEditing: params.wantsImageEditing,
+        imagesToAdd: params.imagesToAdd,
+        detectedTables: params.detectedTables,
+        tableSpecifications: params.tableSpecifications,
+        includeEbookFluidLayout: Boolean(params.includeEbookFluidLayout),
+        detectedSpecs: params.detectedSpecs,
+        clientSpecs: params.clientSpecs,
+        specsMatch: params.specsMatch,
+        correctionChannel: params.correctionChannel,
+        currency: params.currency,
+        exchangeRate: params.exchangeRate,
+        discountType: params.discountType || 'none',
+        discountValue: params.discountValue || 0,
+        discountReason: params.discountReason || '',
+        discountAmountApplied: params.discountAmountApplied || 0,
+        totalCost: params.totalCost,
+        deposit50: params.deposit50,
+        budgetedHours: estHours,
+        estimatedDeliveryDate: estDelivery,
+      }
+    : {
+        id: `proj-quote-${Date.now()}`,
+        code: params.projectCode,
+        clientId: `client-${Date.now()}`,
+        clientName: params.clientName.trim() || 'Cliente Cotizado',
+        clientEmail: params.clientEmail.trim().toLowerCase() || `${params.projectCode.toLowerCase()}@cliente.gmdei`,
+        clientPhone: params.clientPhone.trim() || '',
+        clientPasswordPlain: params.password || 'GMDEI-2026!',
+        bookTitle: params.bookTitle.trim() || 'Cotización Editorial gmDEI',
+        bookSize: params.bookSize,
+        entryCondition: params.entryCondition,
+        entryLevelBadge: condObj.badge,
+        detectedPages: params.detectedPages,
+        detectedImages: params.detectedImages,
+        wantsImageEditing: params.wantsImageEditing,
+        imagesToAdd: params.imagesToAdd,
+        detectedTables: params.detectedTables,
+        tableSpecifications: params.tableSpecifications,
+        includeEbookFluidLayout: Boolean(params.includeEbookFluidLayout),
+        detectedSpecs: params.detectedSpecs,
+        clientSpecs: params.clientSpecs,
+        specsMatch: params.specsMatch,
+        projectStatus: 'quoted',
+        correctionChannel: params.correctionChannel,
+        currency: params.currency,
+        exchangeRate: params.exchangeRate,
+        discountType: params.discountType || 'none',
+        discountValue: params.discountValue || 0,
+        discountReason: params.discountReason || '',
+        discountAmountApplied: params.discountAmountApplied || 0,
+        totalCost: params.totalCost,
+        deposit50: params.deposit50,
+        depositPaid: false,
+        balancePaid: false,
+        paymentValidated: false,
+        signatureDataUrl: '',
+        signedAt: '',
+        currentStage: 3,
+        digitacionJpgChancesLeft: 6,
+        digitacionJpgChancesMax: 6,
+        generalDiagramChancesLeft: 3,
+        generalDiagramChancesMax: 3,
+        printedSamplesLeft: 3,
+        printedSamplesMax: 3,
+        printedSamplesDelivered: 0,
+        stage4Corrections: [],
+        coverApproved: false,
+        coverPreviewUrl: '/assets/portada-1.jpg',
+        flipbookUrl: '',
+        proofPdfUrl: '',
+        finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
+        isbnCode: '',
+        stage10UppercaseApproval: '',
+        budgetedHours: estHours,
+        workedSeconds: 0,
+        workSessions: [],
+        estimatedStartDate: toDateKey(new Date()),
+        estimatedDeliveryDate: estDelivery,
+        stages: buildInitialStagesState(params.entryCondition, {
+          specsMatch: true,
+          paymentSubmitted: false,
+          paymentValidated: false,
+          currency: params.currency,
+          exchangeRate: params.exchangeRate,
+        }),
+        addendums: [],
+        logs: [],
+        auditLogs: [],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+  const auditEntry = createAuditLogEntry({
+    stageNumber: 3,
+    actorRole: 'system',
+    actorName: 'Cotizador gmDEI',
+    eventType: 'file_sent',
+    notes: `Cotización PDF emitida en ${params.currency} por ${formatMoney(
+      params.totalCost,
+      params.currency
+    )} (Anticipo 50 %: ${formatMoney(
+      params.deposit50,
+      params.currency
+    )}). Registrada automáticamente en /admin.`,
+  });
+
+  return saveOrUpdateProject(quoteProject, [auditEntry]);
+}
+
+/**
+ * Devuelve ÚNICAMENTE ventanas anónimas de fechas (sin nombres ni títulos de libros)
+ * de los proyectos activos en taller para calcular ocupación en el calendario público de Santo Domingo.
+ */
+export function getActiveProjectsCalendarWindows(): Array<{ startKey: string; endKey: string }> {
+  const projects = getLocalProjects();
+  const todayKey = toDateKey(new Date());
+  return projects
+    .filter(
+      (p) =>
+        p.projectStatus === 'active' ||
+        p.projectStatus === 'pending_payment_validation'
+    )
+    .map((p) => ({
+      startKey: p.estimatedStartDate || todayKey,
+      endKey:
+        p.estimatedDeliveryDate ||
+        calculateEstimatedDeliveryDR({
+          budgetedHours: p.budgetedHours || 16,
+          workedHours: (p.workedSeconds || 0) / 3600,
+        }).estimatedDeliveryDateKey,
+    }));
 }

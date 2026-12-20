@@ -94,10 +94,20 @@ export type StageStatus =
   | 'approved';
 
 export type ProjectOverallStatus =
+  | 'quoted'
   | 'active'
   | 'pending_human_review'
   | 'pending_payment_validation'
   | 'completed';
+
+export interface WorkHourSession {
+  id: string;
+  startedAt: string;
+  endedAt: string;
+  durationSeconds: number;
+  autoPausedAtHour: boolean;
+  note?: string;
+}
 
 export type StageAuditEventType =
   | 'file_sent'
@@ -196,6 +206,8 @@ export interface PricingSettings {
   email_official: string;
   default_currency: CurrencyCode;
   exchange_rates: Record<CurrencyCode, number>;
+  daily_available_hours: number;
+  saturday_available_hours: number;
 }
 
 export interface AgentQuickReply {
@@ -333,6 +345,12 @@ export interface EditorialProject {
   stage10UppercaseApproval: string;
   stage10ApprovedAt?: string;
   finalLogbookGeneratedAt?: string;
+  // Seguimiento de horas presupuestadas (Admin) y proyección de entrega (Santo Domingo RD)
+  budgetedHours: number;
+  workedSeconds: number;
+  workSessions: WorkHourSession[];
+  estimatedStartDate?: string; // YYYY-MM-DD
+  estimatedDeliveryDate?: string; // YYYY-MM-DD
   stages: ProjectStageState[];
   addendums: ExtraAddendum[];
   logs: CorrectionLogItem[];
@@ -405,6 +423,8 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   email_official: 'correcciones@gmdei.com',
   default_currency: 'USD',
   exchange_rates: { ...DEFAULT_EXCHANGE_RATES },
+  daily_available_hours: 8,
+  saturday_available_hours: 0,
 };
 
 /**

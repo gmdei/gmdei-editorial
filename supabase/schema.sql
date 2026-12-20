@@ -63,6 +63,8 @@ create table if not exists public.pricing_settings (
   email_official text not null default 'correcciones@gmdei.com',
   default_currency text not null default 'USD' check (default_currency in ('USD', 'DOP', 'EUR', 'BOB', 'MXN', 'COP')),
   exchange_rates jsonb not null default '{"USD":1,"DOP":60.5,"EUR":0.92,"BOB":6.96,"MXN":19.5,"COP":4200}'::jsonb,
+  daily_available_hours numeric(5,2) not null default 8.00,
+  saturday_available_hours numeric(5,2) not null default 0.00,
   updated_at timestamptz not null default now()
 );
 
@@ -100,8 +102,9 @@ create table if not exists public.projects (
   detected_specs jsonb not null default '{}'::jsonb,
   client_specs jsonb not null default '{}'::jsonb,
   specs_match boolean not null default true,
-  project_status text not null default 'active' check (
+  project_status text not null default 'quoted' check (
     project_status in (
+      'quoted',
       'active',
       'pending_human_review',
       'pending_payment_validation',
@@ -149,6 +152,12 @@ create table if not exists public.projects (
   stage10_uppercase_approval text default '',
   stage10_approved_at timestamptz,
   final_logbook_generated_at timestamptz,
+  -- Seguimiento de horas presupuestadas y proyección de entrega RD
+  budgeted_hours numeric(8,2) not null default 16.00,
+  worked_seconds int not null default 0,
+  work_sessions jsonb not null default '[]'::jsonb,
+  estimated_start_date text default '',
+  estimated_delivery_date text default '',
   -- Precios por etapa y estado secuencial en JSONB
   stage_prices jsonb not null default '{}'::jsonb,
   stages_state jsonb not null default '[]'::jsonb,

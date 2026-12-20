@@ -20,9 +20,16 @@ import { calculateQuoteBreakdown, generateContractPdfBytes } from '@/lib/pdf-con
 import {
   createProjectPendingHumanReview,
   fetchPricingSettings,
+  getActiveProjectsCalendarWindows,
   registerClientAndCreateProjectAfterPayment,
+  saveEmittedQuoteProject,
   uploadEvidenceFile,
 } from '@/lib/supabase';
+import {
+  calculateEstimatedDeliveryDR,
+  estimateBudgetedHours,
+} from '@/lib/dr-calendar';
+import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import { withBasePath } from '@/lib/audiobooks-config';
 import {
   AlertCircle,
@@ -97,6 +104,11 @@ export default function DynamicQuoter() {
   const [signatureStampedUrl, setSignatureStampedUrl] = useState<string>('');
   const [pdfBlobUrl, setPdfBlobUrl] = useState<string>('');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
+  const [quoteSavedMsg, setQuoteSavedMsg] = useState<string>('');
+  const [clientToday, setClientToday] = useState<Date | null>(null);
+  const [activeCalendarWindows, setActiveCalendarWindows] = useState<
+    Array<{ startKey: string; endKey: string }>
+  >([]);
 
   // ETAPA 3: Confirmación estricta del depósito del 50 % + Foto de transferencia
   const [reportedDepositAmount, setReportedDepositAmount] = useState<string>('');
@@ -133,6 +145,8 @@ export default function DynamicQuoter() {
         setSelectedCurrency(s.default_currency);
       }
     });
+    setClientToday(new Date());
+    setActiveCalendarWindows(getActiveProjectsCalendarWindows());
   }, []);
 
   useEffect(() => {
@@ -334,6 +348,22 @@ export default function DynamicQuoter() {
     pricing,
   });
 
+  const estimatedBudgetHours = estimateBudgetedHours({
+    pages: activeSpecs.pages,
+    entryCondition: activeSpecs.entryCondition,
+    images: activeSpecs.images,
+    tables: activeSpecs.tables,
+    includeEbookFluidLayout,
+  });
+
+  const deliveryProjection = calculateEstimatedDeliveryDR({
+    startDate: clientToday || new Date(2026, 11, 20, 12, 0, 0),
+    budgetedHours: estimatedBudgetHours,
+    dailyCapacityHours: pricing.daily_available_hours || 8,
+    saturdayHours: pricing.saturday_available_hours || 0,
+    activeProjectsInQueue: activeCalendarWindows.length,
+  });
+
   // Prellenar o actualizar monto exacto 50% al cambiar cotización o moneda
   useEffect(() => {
     setReportedDepositAmount(breakdown.deposit50.toFixed(2));
@@ -417,9 +447,13 @@ export default function DynamicQuoter() {
 
   const handleGenerateAndStampPdf = async (_stampSignature: boolean) => {
     setFormError('');
+    setQuoteSavedMsg('');
 
     setIsGeneratingPdf(true);
     try {
+      const latestPricing = await fetchPricingSettings();
+      setPricing(latestPricing);
+
       const pdfBytes = await generateContractPdfBytes({
         projectCode,
         clientName: clientName.trim() || 'Autor / Cliente gmDEI',
@@ -440,14 +474,51 @@ export default function DynamicQuoter() {
         discountReason,
         correctionChannel: correctionChannel || 'whatsapp',
         currency: selectedCurrency,
-        pricing,
+        pricing: latestPricing,
       });
 
       const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
       const url = URL.createObjectURL(blob);
       setPdfBlobUrl(url);
+
+      // Registrar automáticamente la cotización emitida en /admin para que nunca se pierda
+      await saveEmittedQuoteProject({
+        projectCode,
+        clientName: clientName.trim() || 'Cliente Cotizado',
+        clientEmail: clientEmail.trim() || `${projectCode.toLowerCase()}@cliente.gmdei`,
+        clientPhone: clientPhone.trim() || '',
+        password: clientPassword || 'GMDEI-2026!',
+        bookTitle: bookTitle.trim() || 'Cotización Editorial gmDEI',
+        bookSize: activeSpecs.bookSize,
+        entryCondition: activeSpecs.entryCondition,
+        detectedPages: activeSpecs.pages,
+        detectedImages: activeSpecs.images,
+        wantsImageEditing: activeSpecs.wantsImageEditing,
+        imagesToAdd: activeSpecs.imagesToAdd,
+        detectedTables: activeSpecs.tables,
+        tableSpecifications: activeSpecs.tableSpecifications,
+        includeEbookFluidLayout,
+        detectedSpecs: detectedSpecsSnapshot,
+        clientSpecs: clientSpecsSnapshot,
+        specsMatch: specsAgreement !== 'disagree',
+        correctionChannel: correctionChannel || 'whatsapp',
+        currency: selectedCurrency,
+        exchangeRate: breakdown.exchangeRate,
+        discountType,
+        discountValue: parsedDiscountValue,
+        discountReason,
+        discountAmountApplied: breakdown.discountAmount,
+        totalCost: breakdown.totalCost,
+        deposit50: breakdown.deposit50,
+        estimatedDeliveryDate: deliveryProjection.estimatedDeliveryDateKey,
+        budgetedHours: estimatedBudgetHours,
+      });
+      setActiveCalendarWindows(getActiveProjectsCalendarWindows());
+      setQuoteSavedMsg(
+        `✓ Cotización ${projectCode} registrada automáticamente en el Panel Administrativo (/admin).`
+      );
     } catch {
-      setFormError('Ocurrió un problema al generar el PDF con pdf-lib.');
+      setFormError('Ocurrió un problema al generar o registrar el PDF con pdf-lib.');
     } finally {
       setIsGeneratingPdf(false);
     }
@@ -538,6 +609,8 @@ export default function DynamicQuoter() {
 
     setIsSubmitting(true);
     try {
+      const latestPricing = await fetchPricingSettings();
+      setPricing(latestPricing);
       const uploaded = await uploadEvidenceFile(transferProofFile, `payment-proofs/${projectCode}`);
 
       const { project } = await registerClientAndCreateProjectAfterPayment({
@@ -591,10 +664,9 @@ export default function DynamicQuoter() {
         `• Comprobante: ${receiptLinkText}`,
       ].join('\n');
 
-      const waUrl = `https://wa.me/${pricing.whatsapp_official.replace(
-        /\D/g,
-        ''
-      )}?text=${encodeURIComponent(waMessage)}`;
+      const waUrl = `https://wa.me/${(
+        latestPricing.whatsapp_official || pricing.whatsapp_official
+      ).replace(/\D/g, '')}?text=${encodeURIComponent(waMessage)}`;
 
       setResultModal({
         mode: 'payment_validation',
@@ -2017,9 +2089,18 @@ export default function DynamicQuoter() {
               >
                 <FileCheck className="h-4 w-4" aria-hidden="true" />
                 {isGeneratingPdf
-                  ? 'Generando Cotización PDF...'
+                  ? 'Generando y guardando Cotización PDF...'
                   : `Generar Cotización PDF (${selectedCurrency})`}
               </button>
+
+              {quoteSavedMsg && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-[#28765A]/40 bg-[#E8F2ED] p-3 text-xs font-bold text-[#1E634B]"
+                >
+                  {quoteSavedMsg}
+                </div>
+              )}
 
               {pdfBlobUrl && (
                 <div className="rounded-2xl border border-[#07517A]/30 bg-[#F0F6FA] p-4">
@@ -2044,6 +2125,18 @@ export default function DynamicQuoter() {
               )}
             </div>
           </aside>
+        </div>
+
+        {/* CALENDARIO DE DÍAS Y HORAS DISPONIBLES (FERIADOS SANTO DOMINGO RD · SIN NOMBRES DE PROYECTOS) */}
+        <div className="mt-12">
+          <AvailabilityCalendarDR
+            activeProjectsWindows={activeCalendarWindows}
+            dailyCapacityHours={pricing.daily_available_hours || 8}
+            saturdayHours={pricing.saturday_available_hours || 0}
+            estimatedDeliveryDateKey={deliveryProjection.estimatedDeliveryDateKey}
+            estimatedWorkingDays={deliveryProjection.workingDaysRemaining}
+            budgetedHours={estimatedBudgetHours}
+          />
         </div>
 
         {/* MODAL DE CONFIRMACIÓN (Revisión Humana o Validación de Transferencia + Envío WhatsApp gmDEI) */}

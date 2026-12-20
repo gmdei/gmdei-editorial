@@ -9,10 +9,12 @@ import {
   EDITORIAL_STAGES_11,
   EditorialProject,
   PricingSettings,
+  ProjectOverallStatus,
   STAGE_STATUS_META,
   SUPPORTED_CURRENCIES,
   StageAuditLog,
   StageStatus,
+  WorkHourSession,
   convertUsdToCurrency,
   formatMoney,
   getExchangeRateForCurrency,
@@ -22,15 +24,20 @@ import {
   authenticateUser,
   createAuditLogEntry,
   fetchPricingSettings,
+  getActiveProjectsCalendarWindows,
   getActiveSession,
   getBlockingPreviousStage,
   getLocalProjects,
   isStageUnlocked,
+  saveEmittedQuoteProject,
   saveOrUpdateProject,
   savePricingSettings,
   setActiveSession,
   uploadEvidenceFile,
 } from '@/lib/supabase';
+import { calculateEstimatedDeliveryDR } from '@/lib/dr-calendar';
+import AdminWorkHoursTracker from '@/components/AdminWorkHoursTracker';
+import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import {
   generateContractPdfBytes,
   generateProjectLogbookPdfBytes,
@@ -81,6 +88,16 @@ export default function AdminDashboardPage() {
   const [adminDiscountType, setAdminDiscountType] = useState<DiscountType>('none');
   const [adminDiscountValue, setAdminDiscountValue] = useState<string>('');
   const [adminDiscountReason, setAdminDiscountReason] = useState<string>('');
+
+  // Registro rápido de cotización emitida manualmente desde /admin (ej. para cotizaciones ya enviadas a un cliente)
+  const [showQuickQuoteForm, setShowQuickQuoteForm] = useState<boolean>(false);
+  const [quickClientName, setQuickClientName] = useState<string>('');
+  const [quickClientEmail, setQuickClientEmail] = useState<string>('');
+  const [quickClientPhone, setQuickClientPhone] = useState<string>('');
+  const [quickBookTitle, setQuickBookTitle] = useState<string>('');
+  const [quickPages, setQuickPages] = useState<number>(150);
+  const [quickTotalCost, setQuickTotalCost] = useState<string>('');
+  const [quickCurrency, setQuickCurrency] = useState<CurrencyCode>('DOP');
   // Campos de envío por etapa (bidireccional Admin -> Cliente)
   const [stageUrlInputs, setStageUrlInputs] = useState<Record<number, string>>({});
   const [stageNoteInputs, setStageNoteInputs] = useState<Record<number, string>>({});
@@ -584,6 +601,130 @@ export default function AdminDashboardPage() {
     setFeedbackMsg('✓ Ronda extra acreditada directamente al proyecto.');
   };
 
+  // Actualizar horas presupuestadas del proyecto y recalcular fecha estimada de entrega RD
+  const handleUpdateBudgetedHours = async (newHours: number) => {
+    if (!selectedProject) return;
+    const safeHours = Math.max(1, newHours);
+    const est = calculateEstimatedDeliveryDR({
+      budgetedHours: safeHours,
+      workedHours: (selectedProject.workedSeconds || 0) / 3600,
+      dailyCapacityHours: pricing.daily_available_hours || 8,
+      saturdayHours: pricing.saturday_available_hours || 0,
+      activeProjectsInQueue: Math.max(0, getActiveProjectsCalendarWindows().length - 1),
+    });
+    await updateSelectedProject((p) => ({
+      ...p,
+      budgetedHours: safeHours,
+      estimatedDeliveryDate: est.estimatedDeliveryDateKey,
+    }));
+  };
+
+  // Registrar una sesión de trabajo del cronómetro (manual o auto-pausa de 1 hora)
+  const handleRecordWorkSession = async (workSession: WorkHourSession) => {
+    if (!selectedProject) return;
+    const nextWorkedSeconds = (selectedProject.workedSeconds || 0) + workSession.durationSeconds;
+    const est = calculateEstimatedDeliveryDR({
+      budgetedHours: selectedProject.budgetedHours || 16,
+      workedHours: nextWorkedSeconds / 3600,
+      dailyCapacityHours: pricing.daily_available_hours || 8,
+      saturdayHours: pricing.saturday_available_hours || 0,
+      activeProjectsInQueue: Math.max(0, getActiveProjectsCalendarWindows().length - 1),
+    });
+
+    await updateSelectedProject(
+      (p) => ({
+        ...p,
+        workedSeconds: nextWorkedSeconds,
+        workSessions: [workSession, ...(p.workSessions || [])],
+        estimatedDeliveryDate: est.estimatedDeliveryDateKey,
+      }),
+      [
+        createAuditLogEntry({
+          stageNumber: selectedProject.currentStage || 4,
+          actorRole: 'admin',
+          actorName: session?.fullName || 'Admin gmDEI',
+          eventType: 'file_sent',
+          notes: `Sesión de trabajo registrada: ${Math.round(
+            workSession.durationSeconds / 60
+          )} min (${workSession.autoPausedAtHour ? 'Auto-pausa 1h' : 'Manual'}). ${
+            workSession.note || ''
+          }`,
+        }),
+      ]
+    );
+    setFeedbackMsg(
+      `✓ Sesión de trabajo guardada en "${selectedProject.bookTitle}". Nueva fecha estimada RD: ${est.estimatedDeliveryDateKey}.`
+    );
+  };
+
+  // Crear / registrar rápidamente una cotización emitida desde /admin (útil para cotizaciones ya enviadas)
+  const handleCreateQuickQuote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!quickClientName.trim() || !quickBookTitle.trim()) {
+      setErrorMsg('Completa al menos el nombre del cliente y el título del libro.');
+      return;
+    }
+    const rate = getExchangeRateForCurrency(quickCurrency, pricing.exchange_rates);
+    const total = Math.max(
+      1,
+      Number(quickTotalCost.replace(',', '.')) ||
+        convertUsdToCurrency(quickPages * pricing.base_rate_per_page, quickCurrency, pricing.exchange_rates)
+    );
+    const dep50 = Number((total * 0.5).toFixed(2));
+    const code = `GMDEI-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const snapshot = {
+      entryCondition: 'word_ready' as const,
+      pages: quickPages,
+      images: 0,
+      wantsImageEditing: false,
+      imagesToAdd: 0,
+      tables: 0,
+      tableSpecifications: '',
+      bookSize: '15 x 21 cm (Estándar Editorial)',
+    };
+
+    const created = await saveEmittedQuoteProject({
+      projectCode: code,
+      clientName: quickClientName,
+      clientEmail: quickClientEmail || `${code.toLowerCase()}@cliente.gmdei`,
+      clientPhone: quickClientPhone,
+      bookTitle: quickBookTitle,
+      bookSize: snapshot.bookSize,
+      entryCondition: 'word_ready',
+      detectedPages: quickPages,
+      detectedImages: 0,
+      wantsImageEditing: false,
+      imagesToAdd: 0,
+      detectedTables: 0,
+      tableSpecifications: '',
+      detectedSpecs: snapshot,
+      clientSpecs: snapshot,
+      specsMatch: true,
+      correctionChannel: 'whatsapp',
+      currency: quickCurrency,
+      exchangeRate: rate,
+      totalCost: total,
+      deposit50: dep50,
+    });
+
+    const refreshed = getLocalProjects();
+    setProjects(refreshed);
+    setSelectedProjectId(created.id);
+    setExpandedStageId(3);
+    setShowQuickQuoteForm(false);
+    setQuickClientName('');
+    setQuickClientEmail('');
+    setQuickClientPhone('');
+    setQuickBookTitle('');
+    setQuickTotalCost('');
+    setFeedbackMsg(
+      `✓ Cotización ${created.code} registrada para ${created.clientName} (${formatMoney(
+        created.totalCost,
+        created.currency
+      )}). El cliente ya puede subir su comprobante del 50 % desde /mi-proyecto.`
+    );
+  };
+
   // Aplicar descuento (% o monto) al proyecto seleccionado en /admin
   const handleApplyProjectDiscount = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1069,15 +1210,48 @@ export default function AdminDashboardPage() {
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.code} [{p.currency}] — {p.bookTitle}{' '}
-                      {p.projectStatus === 'pending_human_review'
+                      {p.projectStatus === 'quoted'
+                        ? '[📄 COTIZACIÓN EMITIDA]'
+                        : p.projectStatus === 'pending_human_review'
                         ? '[⚠ DISCREPANCIA]'
                         : p.projectStatus === 'pending_payment_validation' && !p.paymentValidated
                         ? '[💳 VALIDAR 50%]'
                         : p.projectStatus === 'completed'
-                        ? '[✓ CERRADO]'
-                        : `[ETAPA ${p.currentStage}]`}
+                        ? '[✓ FINALIZADO]'
+                        : `[⚙ EN CURSO · ETAPA ${p.currentStage}]`}
                     </option>
                   ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setShowQuickQuoteForm((v) => !v)}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#28765A] bg-[#E8F2ED] px-3 py-2 text-xs font-bold text-[#1E634B] hover:bg-[#28765A] hover:text-white"
+                >
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" />
+                  + Registrar Cotización
+                </button>
+
+                {/* Estado global del proyecto (permite distinguir cotización emitida / en producción / finalizado) */}
+                <label htmlFor="projectOverallStatusSelect" className="sr-only">
+                  Estado global del proyecto
+                </label>
+                <select
+                  id="projectOverallStatusSelect"
+                  value={selectedProject.projectStatus}
+                  onChange={(e) =>
+                    updateSelectedProject((p) => ({
+                      ...p,
+                      projectStatus: e.target.value as ProjectOverallStatus,
+                    }))
+                  }
+                  className="rounded-xl border border-[#DCE4E4] bg-white px-3 py-2.5 text-xs font-bold text-[#07517A]"
+                >
+                  <option value="quoted">Estado: Cotización emitida</option>
+                  <option value="pending_human_review">Estado: Análisis humano</option>
+                  <option value="pending_payment_validation">Estado: Pendiente validar 50 %</option>
+                  <option value="active">Estado: En producción activa</option>
+                  <option value="completed">Estado: Finalizado</option>
                 </select>
 
                 {/* Selector de moneda del proyecto */}
@@ -1120,6 +1294,129 @@ export default function AdminDashboardPage() {
                     : 'Exportar Bitácora Parcial (PDF)'}
                 </button>
               </div>
+            </div>
+
+            {/* FORMULARIO RÁPIDO PARA REGISTRAR UNA COTIZACIÓN EMITIDA (ej. de ayer) */}
+            {showQuickQuoteForm && (
+              <form
+                onSubmit={handleCreateQuickQuote}
+                className="rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-5 space-y-4"
+              >
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-editorial text-lg font-bold text-[#07517A]">
+                      Registrar Cotización Emitida a Cliente
+                    </h3>
+                    <p className="text-xs text-[#526C7A]">
+                      Guarda aquí cualquier cotización emitida (desde ahora las nuevas cotizaciones
+                      del cotizador público también se guardan automáticamente).
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowQuickQuoteForm(false)}
+                    className="text-xs font-bold text-[#E93416] hover:underline"
+                  >
+                    Cerrar
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <input
+                    type="text"
+                    required
+                    value={quickClientName}
+                    onChange={(e) => setQuickClientName(e.target.value)}
+                    placeholder="Nombre del cliente *"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={quickBookTitle}
+                    onChange={(e) => setQuickBookTitle(e.target.value)}
+                    placeholder="Título del libro *"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
+                  />
+                  <input
+                    type="email"
+                    value={quickClientEmail}
+                    onChange={(e) => setQuickClientEmail(e.target.value)}
+                    placeholder="Email del cliente (para /mi-proyecto)"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
+                  />
+                  <input
+                    type="tel"
+                    value={quickClientPhone}
+                    onChange={(e) => setQuickClientPhone(e.target.value)}
+                    placeholder="Teléfono / WhatsApp"
+                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
+                  />
+                  <div className="flex gap-2">
+                    <select
+                      value={quickCurrency}
+                      onChange={(e) => setQuickCurrency(e.target.value as CurrencyCode)}
+                      className="rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold text-[#07517A]"
+                    >
+                      {SUPPORTED_CURRENCIES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      step="0.01"
+                      value={quickTotalCost}
+                      onChange={(e) => setQuickTotalCost(e.target.value)}
+                      placeholder={`Total (${quickCurrency})`}
+                      className="flex-1 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-xs font-bold"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      value={quickPages}
+                      onChange={(e) => setQuickPages(Math.max(1, Number(e.target.value)))}
+                      placeholder="Páginas"
+                      className="w-24 rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold"
+                    />
+                    <button
+                      type="submit"
+                      className="flex-1 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90"
+                    >
+                      Guardar Cotización
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            {/* SEGUIMIENTO DE HORAS DE TRABAJO (CUENTA REGRESIVA + PARADA Y NOTIFICACIÓN CADA 1 HORA) */}
+            <AdminWorkHoursTracker
+              project={selectedProject}
+              onUpdateBudgetedHours={handleUpdateBudgetedHours}
+              onRecordWorkSession={handleRecordWorkSession}
+            />
+
+            {/* FECHA ESTIMADA DE ENTREGA (EDITABLE) + DESCUENTO / REBAJA */}
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] px-4 py-3 text-xs">
+              <span className="font-bold text-[#07517A]">
+                Fecha estimada de entrega visible en /mi-proyecto (calculada con feriados de Santo
+                Domingo):
+              </span>
+              <input
+                type="date"
+                aria-label="Fecha estimada de entrega"
+                value={selectedProject.estimatedDeliveryDate || ''}
+                onChange={(e) =>
+                  updateSelectedProject((p) => ({
+                    ...p,
+                    estimatedDeliveryDate: e.target.value,
+                  }))
+                }
+                className="rounded-lg border border-[#767676] bg-white px-3 py-1.5 font-mono text-xs font-bold text-[#07517A]"
+              />
             </div>
 
             {/* DESCUENTO / REBAJA ESPECIAL DEL PROYECTO (% O DINERO) */}
@@ -2075,6 +2372,48 @@ export default function AdminDashboardPage() {
               </div>
 
               <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
+                <label htmlFor="dailyAvailableHours" className="block text-xs font-bold text-[#07517A]">
+                  Horas disponibles Lun–Vie (Santo Domingo)
+                </label>
+                <input
+                  id="dailyAvailableHours"
+                  type="number"
+                  min="1"
+                  max="16"
+                  step="0.5"
+                  value={pricing.daily_available_hours ?? 8}
+                  onChange={(e) =>
+                    setPricing({
+                      ...pricing,
+                      daily_available_hours: Math.max(1, Number(e.target.value)),
+                    })
+                  }
+                  className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#07517A]"
+                />
+              </div>
+
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
+                <label htmlFor="satAvailableHours" className="block text-xs font-bold text-[#07517A]">
+                  Horas disponibles Sábado (0 = libre)
+                </label>
+                <input
+                  id="satAvailableHours"
+                  type="number"
+                  min="0"
+                  max="12"
+                  step="0.5"
+                  value={pricing.saturday_available_hours ?? 0}
+                  onChange={(e) =>
+                    setPricing({
+                      ...pricing,
+                      saturday_available_hours: Math.max(0, Number(e.target.value)),
+                    })
+                  }
+                  className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#07517A]"
+                />
+              </div>
+
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
                 <label htmlFor="officialWhatsapp" className="block text-xs font-bold text-[#E93416]">
                   WhatsApp Oficial gmDEI
                 </label>
@@ -2112,6 +2451,15 @@ export default function AdminDashboardPage() {
             </div>
           </form>
         </details>
+
+        {/* CALENDARIO DE DISPONIBILIDAD SANTO DOMINGO (RD) PARA EL ADMINISTRADOR */}
+        <AvailabilityCalendarDR
+          activeProjectsWindows={getActiveProjectsCalendarWindows()}
+          dailyCapacityHours={pricing.daily_available_hours ?? 8}
+          saturdayHours={pricing.saturday_available_hours ?? 0}
+          estimatedDeliveryDateKey={selectedProject?.estimatedDeliveryDate}
+          budgetedHours={selectedProject?.budgetedHours}
+        />
       </main>
     </div>
   );
