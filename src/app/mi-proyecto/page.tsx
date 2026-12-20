@@ -1050,6 +1050,8 @@ export default function MiProyectoPage() {
           const studioWorkStageLabel =
             project.projectStatus === 'completed'
               ? 'Producción finalizada ✓'
+              : myAssigned?.status === 'awaiting_client'
+              ? 'En espera de tu revisión / aprobación'
               : studioWorkFillPct === 0
               ? myAssigned && myAssigned.status === 'queued'
                 ? `En cola de inicio (turno #${myAssigned.projectNumber})`
@@ -1077,9 +1079,9 @@ export default function MiProyectoPage() {
                   </h2>
                 </div>
 
-                <div className="rounded-xl border-2 border-[#28765A]/40 bg-[#E8F2ED] px-4 py-2.5 text-right">
+                <div className="max-w-xs rounded-xl border-2 border-[#28765A]/40 bg-[#E8F2ED] px-4 py-2.5 text-right">
                   <span className="block text-[10px] font-bold uppercase tracking-wider text-[#1E634B]">
-                    Tiempo Estimado de Entrega
+                    Meta Estimada Dinámica
                   </span>
                   <span className="block text-sm font-bold capitalize text-[#07517A]">
                     {project.projectStatus === 'completed'
@@ -1087,9 +1089,20 @@ export default function MiProyectoPage() {
                       : formattedDelivery}
                   </span>
                   {project.projectStatus !== 'completed' && (
-                    <span className="block text-[11px] font-semibold text-[#1E634B]">
-                      ~{workingDaysLeft} días laborables RD restantes
-                    </span>
+                    <>
+                      <span className="block text-[11px] font-semibold text-[#1E634B]">
+                        ~{workingDaysLeft} días laborables RD restantes
+                      </span>
+                      {myAssigned?.status === 'awaiting_client' && (
+                        <span className="mt-1 inline-block rounded-md bg-amber-200 px-2 py-0.5 text-[10px] font-extrabold text-amber-950">
+                          ⏳ En espera de tu respuesta/aprobación
+                        </span>
+                      )}
+                      <span className="mt-1 block text-[10px] leading-tight text-[#425B69]">
+                        Esta meta puede adelantarse o retrasarse según el proceso editorial y tu
+                        tiempo de respuesta en cada etapa.
+                      </span>
+                    </>
                   )}
                 </div>
               </div>

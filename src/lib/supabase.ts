@@ -1979,9 +1979,18 @@ export async function fetchProjectByCode(code: string): Promise<EditorialProject
   return localList.find((p) => p.code.toUpperCase() === cleanCode) || null;
 }
 
+function getAwaitingClientSince(p: EditorialProject): string | undefined {
+  const pendingStage = (p.stages || []).find(
+    (st) => st.status === 'pending_client_approval'
+  );
+  if (!pendingStage) return undefined;
+  return pendingStage.lastAdminSentAt || p.updatedAt || p.createdAt;
+}
+
 /**
  * Calcula la agenda completa en cascada (solo números anónimos #1, #2..., sin nombres)
- * incluyendo descuento de horas trabajadas por día y compensación de fechas no laborables.
+ * incluyendo descuento de horas trabajadas por día, compensación de fechas no laborables
+ * y pausas automáticas mientras un proyecto espera respuesta/aprobación del cliente.
  */
 export function getCalendarScheduleContext(
   dailyCapacityHours = 8,
@@ -1997,6 +2006,7 @@ export function getCalendarScheduleContext(
       workedSeconds: p.workedSeconds || 0,
       workSessions: p.workSessions || [],
       estimatedStartDate: p.estimatedStartDate,
+      awaitingClientResponseSince: getAwaitingClientSince(p),
     })),
     dailyCapacityHours,
     saturdayHours,
@@ -2006,7 +2016,8 @@ export function getCalendarScheduleContext(
 /**
  * Recalcula la cascada completa de proyectos en curso y en espera, actualizando
  * automáticamente estimatedStartDate y estimatedDeliveryDate de todos los proyectos
- * cuando alguno avanza más rápido, trabaja en días no laborables o presenta un atraso.
+ * cuando alguno avanza más rápido, trabaja en días no laborables, espera respuesta
+ * del cliente o presenta un atraso.
  */
 export async function recalculateAndPersistQueueSchedule(
   dailyCapacityHours = 8,
@@ -2022,6 +2033,7 @@ export async function recalculateAndPersistQueueSchedule(
       workedSeconds: p.workedSeconds || 0,
       workSessions: p.workSessions || [],
       estimatedStartDate: p.estimatedStartDate,
+      awaitingClientResponseSince: getAwaitingClientSince(p),
     })),
     dailyCapacityHours,
     saturdayHours,

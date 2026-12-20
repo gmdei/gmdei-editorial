@@ -17,7 +17,7 @@ export interface ScheduledProjectWindow {
   projectNumber: number; // Privacidad estricta: solo número (#1, #2, #3...), nunca nombres
   startKey: string;      // YYYY-MM-DD
   endKey: string;        // YYYY-MM-DD (fecha de entrega)
-  status: 'in_progress' | 'queued';
+  status: 'in_progress' | 'queued' | 'awaiting_client';
 }
 
 export interface CalendarDayInfo {
@@ -48,6 +48,8 @@ export interface QueueProjectInput {
   workedSeconds: number;
   workSessions?: Array<{ startedAt: string; durationSeconds: number }>;
   estimatedStartDate?: string;
+  /** Fecha ISO en que el admin envió un archivo y quedó esperando respuesta/aprobación del cliente */
+  awaitingClientResponseSince?: string;
 }
 
 export interface ProjectScheduleAssignment {
@@ -56,7 +58,8 @@ export interface ProjectScheduleAssignment {
   startKey: string;
   endKey: string;
   workingDaysRemaining: number;
-  status: 'in_progress' | 'queued';
+  status: 'in_progress' | 'queued' | 'awaiting_client';
+  clientWaitDays: number;
 }
 
 export interface QueueScheduleResult {
@@ -335,13 +338,24 @@ export function scheduleProjectQueueDR(params: {
     });
 
   // Filtrar proyectos en taller (activos o en espera de validación de pago / producción; no finalizados)
+  // Orden inteligente: los proyectos listos para trabajar ahora tienen prioridad en el taller
+  // frente a los que están pausados esperando respuesta/aprobación del cliente (así los demás se adelantan!).
   const queueEligible = params.projects
     .filter((p) => p.projectStatus === 'active' || p.projectStatus === 'pending_payment_validation')
     .slice()
     .sort((a, b) => {
-      // Priorizar los que ya están en producción activa antes de los que esperan validación
-      const rankA = a.projectStatus === 'active' ? 0 : 1;
-      const rankB = b.projectStatus === 'active' ? 0 : 1;
+      const rankA =
+        a.projectStatus === 'active'
+          ? a.awaitingClientResponseSince
+            ? 1
+            : 0
+          : 2;
+      const rankB =
+        b.projectStatus === 'active'
+          ? b.awaitingClientResponseSince
+            ? 1
+            : 0
+          : 2;
       if (rankA !== rankB) return rankA - rankB;
       return (a.createdAt || '').localeCompare(b.createdAt || '');
     });
@@ -376,6 +390,22 @@ export function scheduleProjectQueueDR(params: {
     const projectNumber = index + 1;
     const workedHours = (proj.workedSeconds || 0) / 3600;
     let remainingHours = Math.max(0, Number(((proj.budgetedHours || 8) - workedHours).toFixed(2)));
+    const isAwaitingClient = Boolean(proj.awaitingClientResponseSince);
+    const clientWaitDays = isAwaitingClient && proj.awaitingClientResponseSince
+      ? Math.max(
+          0,
+          Math.floor(
+            (today.getTime() - new Date(proj.awaitingClientResponseSince).getTime()) /
+              (1000 * 60 * 60 * 24)
+          )
+        )
+      : 0;
+
+    // Si este proyecto está esperando respuesta del cliente, su reanudación en taller
+    // parte al menos desde el siguiente día laborable (dando paso a los que sí están listos)
+    if (isAwaitingClient && toDateKey(cascadeCursor) <= todayKey) {
+      cascadeCursor = addDays(today, 1);
+    }
 
     // Buscar el primer día con horas disponibles a partir del cursor en cascada
     let startDateKey = '';
@@ -430,8 +460,11 @@ export function scheduleProjectQueueDR(params: {
     if (!startDateKey) startDateKey = todayKey;
     if (!endDateKey) endDateKey = startDateKey;
 
-    const status: 'in_progress' | 'queued' =
-      hasStartedAlready || startDateKey <= todayKey ? 'in_progress' : 'queued';
+    const status: 'in_progress' | 'queued' | 'awaiting_client' = isAwaitingClient
+      ? 'awaiting_client'
+      : hasStartedAlready || startDateKey <= todayKey
+      ? 'in_progress'
+      : 'queued';
 
     windows.push({
       projectNumber,
@@ -447,6 +480,7 @@ export function scheduleProjectQueueDR(params: {
       endKey: endDateKey,
       workingDaysRemaining: Math.max(1, workingDaysUsed),
       status,
+      clientWaitDays,
     };
   });
 
@@ -572,7 +606,7 @@ export function buildMonthAvailabilityDR(params: {
     startKey: string;
     endKey: string;
     projectNumber?: number;
-    status?: 'in_progress' | 'queued';
+    status?: 'in_progress' | 'queued' | 'awaiting_client';
   }>;
   workedByDate?: Record<string, number>;
   compensatedByDate?: Record<string, number>;

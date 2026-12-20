@@ -32,7 +32,7 @@ interface AvailabilityCalendarDRProps {
     startKey: string;
     endKey: string;
     projectNumber?: number;
-    status?: 'in_progress' | 'queued';
+    status?: 'in_progress' | 'queued' | 'awaiting_client';
   }>;
   workedByDate?: Record<string, number>;
   compensatedByDate?: Record<string, number>;
@@ -243,7 +243,7 @@ export default function AvailabilityCalendarDR({
         {formattedDeliveryLabel && (
           <div className="rounded-xl border-2 border-[#28765A]/40 bg-[#E8F2ED] p-3">
             <span className="text-[10px] font-bold uppercase text-[#1E634B]">
-              Entrega estimada (sin feriados RD)
+              Meta estimada dinámica (sin feriados RD)
             </span>
             <p className="mt-0.5 text-xs font-bold capitalize text-[#07517A]">
               {formattedDeliveryLabel}
@@ -251,6 +251,9 @@ export default function AvailabilityCalendarDR({
             <span className="block text-[10px] font-semibold text-[#1E634B]">
               ~{estimatedWorkingDays || 5} días laborables
               {showBudgetedHours && budgetedHours ? ` (${budgetedHours}h presupuestadas)` : ''}
+            </span>
+            <span className="mt-0.5 block text-[10px] leading-tight text-[#425B69]">
+              Puede adelantarse o ajustarse según el proceso y el tiempo de respuesta del autor.
             </span>
           </div>
         )}
@@ -277,7 +280,11 @@ export default function AvailabilityCalendarDR({
                   #{win.projectNumber}
                 </span>
                 <span className="font-semibold text-[#193847]">
-                  {win.status === 'in_progress' ? 'En curso' : `Inicia ${formatShortDayMonth(win.startKey)}`}
+                  {win.status === 'in_progress'
+                    ? 'En curso'
+                    : win.status === 'awaiting_client'
+                    ? 'Esp. respuesta'
+                    : `Inicia ${formatShortDayMonth(win.startKey)}`}
                 </span>
                 <span className="rounded bg-[#F5F3FF] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#6D28D9]">
                   Entrega: {formatShortDayMonth(win.endKey)}
