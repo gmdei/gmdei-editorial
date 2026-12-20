@@ -21,8 +21,11 @@ import {
   getExchangeRateForCurrency,
 } from './editorial-data';
 import {
+  QueueScheduleResult,
+  ScheduledProjectWindow,
   calculateEstimatedDeliveryDR,
   estimateBudgetedHours,
+  scheduleProjectQueueDR,
   toDateKey,
 } from './dr-calendar';
 
@@ -1977,25 +1980,102 @@ export async function fetchProjectByCode(code: string): Promise<EditorialProject
 }
 
 /**
- * Devuelve ÚNICAMENTE ventanas anónimas de fechas (sin nombres ni títulos de libros)
- * de los proyectos activos en taller para calcular ocupación en el calendario público de Santo Domingo.
+ * Calcula la agenda completa en cascada (solo números anónimos #1, #2..., sin nombres)
+ * incluyendo descuento de horas trabajadas por día y compensación de fechas no laborables.
  */
-export function getActiveProjectsCalendarWindows(): Array<{ startKey: string; endKey: string }> {
+export function getCalendarScheduleContext(
+  dailyCapacityHours = 8,
+  saturdayHours = 0
+): QueueScheduleResult {
   const projects = getLocalProjects();
-  const todayKey = toDateKey(new Date());
-  return projects
-    .filter(
-      (p) =>
-        p.projectStatus === 'active' ||
-        p.projectStatus === 'pending_payment_validation'
-    )
-    .map((p) => ({
-      startKey: p.estimatedStartDate || todayKey,
-      endKey:
-        p.estimatedDeliveryDate ||
-        calculateEstimatedDeliveryDR({
-          budgetedHours: p.budgetedHours || 16,
-          workedHours: (p.workedSeconds || 0) / 3600,
-        }).estimatedDeliveryDateKey,
-    }));
+  return scheduleProjectQueueDR({
+    projects: projects.map((p) => ({
+      id: p.id,
+      createdAt: p.createdAt,
+      projectStatus: p.projectStatus,
+      budgetedHours: p.budgetedHours || 16,
+      workedSeconds: p.workedSeconds || 0,
+      workSessions: p.workSessions || [],
+      estimatedStartDate: p.estimatedStartDate,
+    })),
+    dailyCapacityHours,
+    saturdayHours,
+  });
+}
+
+/**
+ * Recalcula la cascada completa de proyectos en curso y en espera, actualizando
+ * automáticamente estimatedStartDate y estimatedDeliveryDate de todos los proyectos
+ * cuando alguno avanza más rápido, trabaja en días no laborables o presenta un atraso.
+ */
+export async function recalculateAndPersistQueueSchedule(
+  dailyCapacityHours = 8,
+  saturdayHours = 0
+): Promise<EditorialProject[]> {
+  const projects = getLocalProjects();
+  const schedule = scheduleProjectQueueDR({
+    projects: projects.map((p) => ({
+      id: p.id,
+      createdAt: p.createdAt,
+      projectStatus: p.projectStatus,
+      budgetedHours: p.budgetedHours || 16,
+      workedSeconds: p.workedSeconds || 0,
+      workSessions: p.workSessions || [],
+      estimatedStartDate: p.estimatedStartDate,
+    })),
+    dailyCapacityHours,
+    saturdayHours,
+  });
+
+  let changedAny = false;
+  const updatedList = projects.map((p) => {
+    const assigned = schedule.byProjectId[p.id];
+    if (!assigned) return p;
+    if (
+      p.estimatedStartDate !== assigned.startKey ||
+      p.estimatedDeliveryDate !== assigned.endKey
+    ) {
+      changedAny = true;
+      return {
+        ...p,
+        estimatedStartDate: assigned.startKey,
+        estimatedDeliveryDate: assigned.endKey,
+      };
+    }
+    return p;
+  });
+
+  if (changedAny) {
+    saveLocalProjects(updatedList);
+    if (supabase) {
+      try {
+        for (const p of updatedList) {
+          const assigned = schedule.byProjectId[p.id];
+          if (!assigned) continue;
+          await supabase
+            .from('projects')
+            .update({
+              estimated_start_date: assigned.startKey,
+              estimated_delivery_date: assigned.endKey,
+            })
+            .eq('code', p.code);
+        }
+      } catch {
+        // Guardado local garantizado
+      }
+    }
+  }
+
+  return updatedList;
+}
+
+/**
+ * Devuelve ÚNICAMENTE ventanas anónimas numeradas (#1, #2..., sin nombres ni títulos)
+ * de los proyectos activos y en espera en taller para el calendario de Santo Domingo.
+ */
+export function getActiveProjectsCalendarWindows(
+  dailyCapacityHours = 8,
+  saturdayHours = 0
+): ScheduledProjectWindow[] {
+  return getCalendarScheduleContext(dailyCapacityHours, saturdayHours).windows;
 }

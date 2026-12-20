@@ -24,9 +24,9 @@ import {
   buildWhatsAppSendUrl,
   createAuditLogEntry,
   fetchPricingSettings,
-  getActiveProjectsCalendarWindows,
   getActiveSession,
   getBlockingPreviousStage,
+  getCalendarScheduleContext,
   getProjectForAuthenticatedClient,
   isStageUnlocked,
   normalizeWhatsAppPhone,
@@ -1004,19 +1004,27 @@ export default function MiProyectoPage() {
           </div>
         )}
 
-        {/* LÍNEA DE TIEMPO DEL PROYECTO Y TIEMPO ESTIMADO DE ENTREGA (FERIADOS SANTO DOMINGO RD) */}
+        {/* LÍNEA DE TIEMPO DEL PROYECTO, BARRA DE AVANCE EN TALLER (SIN HORAS) Y ENTREGA ESTIMADA (RD) */}
         {(() => {
-          const activeWindows = getActiveProjectsCalendarWindows();
+          const scheduleCtx = getCalendarScheduleContext(
+            pricing.daily_available_hours || 8,
+            pricing.saturday_available_hours || 0
+          );
+          const myAssigned = scheduleCtx.byProjectId[project.id];
           const deliveryInfo = calculateEstimatedDeliveryDR({
             startDate: clientToday || new Date(2026, 11, 20, 12, 0, 0),
             budgetedHours: project.budgetedHours || 16,
             workedHours: (project.workedSeconds || 0) / 3600,
             dailyCapacityHours: pricing.daily_available_hours || 8,
             saturdayHours: pricing.saturday_available_hours || 0,
-            activeProjectsInQueue: Math.max(0, activeWindows.length - 1),
+            activeProjectsInQueue: Math.max(0, scheduleCtx.windows.length - 1),
           });
           const targetDateKey =
-            project.estimatedDeliveryDate || deliveryInfo.estimatedDeliveryDateKey;
+            myAssigned?.endKey ||
+            project.estimatedDeliveryDate ||
+            deliveryInfo.estimatedDeliveryDateKey;
+          const workingDaysLeft =
+            myAssigned?.workingDaysRemaining || deliveryInfo.workingDaysRemaining;
           const formattedDelivery = parseDateKey(targetDateKey).toLocaleDateString('es-DO', {
             weekday: 'long',
             day: 'numeric',
@@ -1025,6 +1033,34 @@ export default function MiProyectoPage() {
           });
           const approvedCount = project.stages.filter((s) => s.status === 'approved').length;
           const completionPct = Math.round((approvedCount / EDITORIAL_STAGES_11.length) * 100);
+
+          // Barra visual impulsada por las horas de trabajo reales registradas en /admin,
+          // SIN mostrar ni contabilizar horas presupuestadas ni horas trabajadas al cliente.
+          const rawWorkRatio =
+            project.projectStatus === 'completed'
+              ? 1
+              : Math.max(
+                  0,
+                  Math.min(
+                    0.98,
+                    ((project.workedSeconds || 0) / 3600) / Math.max(1, project.budgetedHours || 16)
+                  )
+                );
+          const studioWorkFillPct = Math.round(rawWorkRatio * 100);
+          const studioWorkStageLabel =
+            project.projectStatus === 'completed'
+              ? 'Producción finalizada ✓'
+              : studioWorkFillPct === 0
+              ? myAssigned && myAssigned.status === 'queued'
+                ? `En cola de inicio (turno #${myAssigned.projectNumber})`
+                : 'Preparando inicio en taller'
+              : studioWorkFillPct < 30
+              ? 'Trabajo editorial iniciado'
+              : studioWorkFillPct < 65
+              ? 'Maquetación y diagramación en marcha'
+              : studioWorkFillPct < 90
+              ? 'Avance editorial avanzado'
+              : 'Recta final de producción';
 
           return (
             <section
@@ -1052,17 +1088,44 @@ export default function MiProyectoPage() {
                   </span>
                   {project.projectStatus !== 'completed' && (
                     <span className="block text-[11px] font-semibold text-[#1E634B]">
-                      ~{deliveryInfo.workingDaysRemaining} días laborables RD restantes ·{' '}
-                      {deliveryInfo.remainingHours}h estimadas
+                      ~{workingDaysLeft} días laborables RD restantes
                     </span>
                   )}
                 </div>
               </div>
 
-              {/* Barra de progreso visual */}
-              <div className="h-2.5 w-full overflow-hidden rounded-full bg-[#EEF2F6]">
+              {/* Barra visual de avance del trabajo en taller (avanza con el trabajo real sin mostrar cifras de horas) */}
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-4 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold uppercase tracking-wider text-[#07517A]">
+                    Avance en Taller Editorial
+                  </span>
+                  <span className="rounded-full bg-[#F0F6FA] px-3 py-0.5 font-bold text-[#07517A]">
+                    {studioWorkStageLabel}
+                  </span>
+                </div>
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#07517A] via-[#28765A] to-[#E93416] transition-all duration-500"
+                  role="progressbar"
+                  aria-label="Avance del trabajo editorial en taller"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={studioWorkFillPct}
+                  className="h-3.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]"
+                >
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-[#07517A] via-[#28765A] to-[#E93416] transition-all duration-700"
+                    style={{ width: `${Math.max(studioWorkFillPct, studioWorkFillPct > 0 ? 4 : 0)}%` }}
+                  />
+                </div>
+                <p className="text-[11px] text-[#526C7A]">
+                  Esta barra avanza automáticamente conforme el equipo editorial trabaja en tu obra.
+                </p>
+              </div>
+
+              {/* Barra de progreso de etapas */}
+              <div className="h-2 w-full overflow-hidden rounded-full bg-[#EEF2F6]">
+                <div
+                  className="h-full rounded-full bg-[#07517A] transition-all duration-500"
                   style={{ width: `${completionPct}%` }}
                 />
               </div>
@@ -1124,12 +1187,15 @@ export default function MiProyectoPage() {
                 </summary>
                 <div className="mt-3">
                   <AvailabilityCalendarDR
-                    activeProjectsWindows={activeWindows}
+                    activeProjectsWindows={scheduleCtx.windows}
+                    workedByDate={scheduleCtx.workedByDate}
+                    compensatedByDate={scheduleCtx.compensatedByDate}
+                    nonWorkingWorkedDates={scheduleCtx.nonWorkingWorkedDates}
                     dailyCapacityHours={pricing.daily_available_hours || 8}
                     saturdayHours={pricing.saturday_available_hours || 0}
                     estimatedDeliveryDateKey={targetDateKey}
-                    estimatedWorkingDays={deliveryInfo.workingDaysRemaining}
-                    budgetedHours={project.budgetedHours}
+                    estimatedWorkingDays={workingDaysLeft}
+                    showBudgetedHours={false}
                     compact
                   />
                 </div>

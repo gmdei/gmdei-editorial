@@ -22,13 +22,14 @@ import {
   buildWhatsAppSendUrl,
   createProjectPendingHumanReview,
   fetchPricingSettings,
-  getActiveProjectsCalendarWindows,
+  getCalendarScheduleContext,
   normalizeWhatsAppPhone,
   registerClientAndCreateProjectAfterPayment,
   saveEmittedQuoteProject,
   uploadEvidenceFile,
 } from '@/lib/supabase';
 import {
+  QueueScheduleResult,
   calculateEstimatedDeliveryDR,
   estimateBudgetedHours,
 } from '@/lib/dr-calendar';
@@ -118,9 +119,13 @@ export default function DynamicQuoter() {
   const [isGeneratingPdf, setIsGeneratingPdf] = useState<boolean>(false);
   const [quoteSavedMsg, setQuoteSavedMsg] = useState<string>('');
   const [clientToday, setClientToday] = useState<Date | null>(null);
-  const [activeCalendarWindows, setActiveCalendarWindows] = useState<
-    Array<{ startKey: string; endKey: string }>
-  >([]);
+  const [calendarSchedule, setCalendarSchedule] = useState<QueueScheduleResult>({
+    windows: [],
+    byProjectId: {},
+    workedByDate: {},
+    compensatedByDate: {},
+    nonWorkingWorkedDates: {},
+  });
 
   // ETAPA 3: Confirmación estricta del depósito del 50 % + Foto de transferencia
   const [reportedDepositAmount, setReportedDepositAmount] = useState<string>('');
@@ -159,6 +164,9 @@ export default function DynamicQuoter() {
 
     fetchPricingSettings().then(async (s) => {
       setPricing(s);
+      setCalendarSchedule(
+        getCalendarScheduleContext(s.daily_available_hours || 8, s.saturday_available_hours || 0)
+      );
       const effectiveCurrency: CurrencyCode =
         isValidUrlCurrency && urlCurrency
           ? urlCurrency
@@ -182,7 +190,6 @@ export default function DynamicQuoter() {
       }
     });
     setClientToday(new Date());
-    setActiveCalendarWindows(getActiveProjectsCalendarWindows());
   }, []);
 
   // Si el usuario cambia de moneda con un código de descuento aplicado, reconvertir el monto automáticamente
@@ -456,7 +463,7 @@ export default function DynamicQuoter() {
     budgetedHours: estimatedBudgetHours,
     dailyCapacityHours: pricing.daily_available_hours || 8,
     saturdayHours: pricing.saturday_available_hours || 0,
-    activeProjectsInQueue: activeCalendarWindows.length,
+    activeProjectsInQueue: calendarSchedule.windows.length,
   });
 
   // Prellenar o actualizar monto exacto 50% al cambiar cotización o moneda
@@ -611,7 +618,12 @@ export default function DynamicQuoter() {
       if (appliedPromoCode) {
         await markDiscountCodeUsed(appliedPromoCode);
       }
-      setActiveCalendarWindows(getActiveProjectsCalendarWindows());
+      setCalendarSchedule(
+        getCalendarScheduleContext(
+          latestPricing.daily_available_hours || 8,
+          latestPricing.saturday_available_hours || 0
+        )
+      );
       setQuoteSavedMsg(
         `✓ Cotización ${projectCode} registrada automáticamente en el Panel Administrativo (/admin).`
       );
@@ -2209,12 +2221,15 @@ export default function DynamicQuoter() {
         {/* CALENDARIO DE DÍAS Y HORAS DISPONIBLES (FERIADOS SANTO DOMINGO RD · SIN NOMBRES DE PROYECTOS) */}
         <div className="mt-12">
           <AvailabilityCalendarDR
-            activeProjectsWindows={activeCalendarWindows}
+            activeProjectsWindows={calendarSchedule.windows}
+            workedByDate={calendarSchedule.workedByDate}
+            compensatedByDate={calendarSchedule.compensatedByDate}
+            nonWorkingWorkedDates={calendarSchedule.nonWorkingWorkedDates}
             dailyCapacityHours={pricing.daily_available_hours || 8}
             saturdayHours={pricing.saturday_available_hours || 0}
             estimatedDeliveryDateKey={deliveryProjection.estimatedDeliveryDateKey}
             estimatedWorkingDays={deliveryProjection.workingDaysRemaining}
-            budgetedHours={estimatedBudgetHours}
+            showBudgetedHours={false}
           />
         </div>
 

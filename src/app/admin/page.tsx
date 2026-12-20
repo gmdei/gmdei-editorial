@@ -30,12 +30,13 @@ import {
   deleteProjectById,
   fetchAdminPrivateGoalSettings,
   fetchPricingSettings,
-  getActiveProjectsCalendarWindows,
   getActiveSession,
   getBlockingPreviousStage,
+  getCalendarScheduleContext,
   getLocalProjects,
   isStageUnlocked,
   normalizeWhatsAppPhone,
+  recalculateAndPersistQueueSchedule,
   saveAdminPrivateGoalSettings,
   saveEmittedQuoteProject,
   saveOrUpdateProject,
@@ -163,7 +164,10 @@ export default function AdminDashboardPage() {
     }
     const currentGoal = await fetchAdminPrivateGoalSettings();
     setGoalSettings(currentGoal);
-    const list = getLocalProjects();
+    const list = await recalculateAndPersistQueueSchedule(
+      currentPricing.daily_available_hours || 8,
+      currentPricing.saturday_available_hours || 0
+    );
     setProjects(list);
     if (list.length > 0 && !selectedProjectId) {
       setSelectedProjectId(list[0].id);
@@ -325,7 +329,10 @@ export default function AdminDashboardPage() {
     try {
       const updated = updater(selectedProject);
       await saveOrUpdateProject(updated, auditEntries);
-      const refreshed = getLocalProjects();
+      const refreshed = await recalculateAndPersistQueueSchedule(
+        pricing.daily_available_hours || 8,
+        pricing.saturday_available_hours || 0
+      );
       setProjects(refreshed);
       return true;
     } catch (err) {
@@ -790,42 +797,37 @@ export default function AdminDashboardPage() {
     setFeedbackMsg(`✓ Proyecto "${deletedTitle}" eliminado correctamente.`);
   };
 
-  // Actualizar horas presupuestadas del proyecto y recalcular fecha estimada de entrega RD
+  // Actualizar horas presupuestadas del proyecto y recalcular en cascada toda la cola de proyectos RD
   const handleUpdateBudgetedHours = async (newHours: number) => {
     if (!selectedProject) return;
     const safeHours = Math.max(1, newHours);
-    const est = calculateEstimatedDeliveryDR({
-      budgetedHours: safeHours,
-      workedHours: (selectedProject.workedSeconds || 0) / 3600,
-      dailyCapacityHours: pricing.daily_available_hours || 8,
-      saturdayHours: pricing.saturday_available_hours || 0,
-      activeProjectsInQueue: Math.max(0, getActiveProjectsCalendarWindows().length - 1),
-    });
     await updateSelectedProject((p) => ({
       ...p,
       budgetedHours: safeHours,
-      estimatedDeliveryDate: est.estimatedDeliveryDateKey,
     }));
+    const cascaded = await recalculateAndPersistQueueSchedule(
+      pricing.daily_available_hours || 8,
+      pricing.saturday_available_hours || 0
+    );
+    setProjects(cascaded);
+    const updatedSelf = cascaded.find((p) => p.id === selectedProject.id);
+    setFeedbackMsg(
+      `✓ Horas presupuestadas actualizadas (${safeHours}h). Fechas de inicio y entrega recalculadas en cascada para toda la cola (Entrega: ${
+        updatedSelf?.estimatedDeliveryDate || 'actualizada'
+      }).`
+    );
   };
 
-  // Registrar una sesión de trabajo del cronómetro (manual o auto-pausa de 1 hora)
+  // Registrar una sesión de trabajo del cronómetro (descuenta horas del día, compensa no laborables y recalcula la cascada)
   const handleRecordWorkSession = async (workSession: WorkHourSession) => {
     if (!selectedProject) return;
     const nextWorkedSeconds = (selectedProject.workedSeconds || 0) + workSession.durationSeconds;
-    const est = calculateEstimatedDeliveryDR({
-      budgetedHours: selectedProject.budgetedHours || 16,
-      workedHours: nextWorkedSeconds / 3600,
-      dailyCapacityHours: pricing.daily_available_hours || 8,
-      saturdayHours: pricing.saturday_available_hours || 0,
-      activeProjectsInQueue: Math.max(0, getActiveProjectsCalendarWindows().length - 1),
-    });
 
     await updateSelectedProject(
       (p) => ({
         ...p,
         workedSeconds: nextWorkedSeconds,
         workSessions: [workSession, ...(p.workSessions || [])],
-        estimatedDeliveryDate: est.estimatedDeliveryDateKey,
       }),
       [
         createAuditLogEntry({
@@ -841,8 +843,16 @@ export default function AdminDashboardPage() {
         }),
       ]
     );
+    const cascaded = await recalculateAndPersistQueueSchedule(
+      pricing.daily_available_hours || 8,
+      pricing.saturday_available_hours || 0
+    );
+    setProjects(cascaded);
+    const updatedSelf = cascaded.find((p) => p.id === selectedProject.id);
     setFeedbackMsg(
-      `✓ Sesión de trabajo guardada en "${selectedProject.bookTitle}". Nueva fecha estimada RD: ${est.estimatedDeliveryDateKey}.`
+      `✓ Sesión guardada en "${selectedProject.bookTitle}". Horas restadas en el calendario (y compensadas si fue día no laborable). Cola en cascada actualizada (Entrega: ${
+        updatedSelf?.estimatedDeliveryDate || 'actualizada'
+      }).`
     );
   };
 
@@ -1127,7 +1137,10 @@ export default function AdminDashboardPage() {
           evidenceUrl: target.paymentProofUrl || '',
         }),
       ]);
-      const refreshed = getLocalProjects();
+      const refreshed = await recalculateAndPersistQueueSchedule(
+        pricing.daily_available_hours || 8,
+        pricing.saturday_available_hours || 0
+      );
       setProjects(refreshed);
       setSelectedProjectId(updated.id);
       setExpandedStageId(4);
@@ -1151,7 +1164,11 @@ export default function AdminDashboardPage() {
     ) {
       return;
     }
-    const remaining = await deleteProjectById(target.id);
+    await deleteProjectById(target.id);
+    const remaining = await recalculateAndPersistQueueSchedule(
+      pricing.daily_available_hours || 8,
+      pricing.saturday_available_hours || 0
+    );
     setProjects(remaining);
     if (selectedProjectId === target.id) {
       setSelectedProjectId(remaining[0]?.id || '');
@@ -3139,15 +3156,34 @@ export default function AdminDashboardPage() {
         )}
 
         {/* CALENDARIO DE DISPONIBILIDAD SANTO DOMINGO (RD) PARA EL ADMINISTRADOR */}
-        {showCalendar && (
-          <AvailabilityCalendarDR
-            activeProjectsWindows={getActiveProjectsCalendarWindows()}
-            dailyCapacityHours={pricing.daily_available_hours ?? 8}
-            saturdayHours={pricing.saturday_available_hours ?? 0}
-            estimatedDeliveryDateKey={selectedProject?.estimatedDeliveryDate}
-            budgetedHours={selectedProject?.budgetedHours}
-          />
-        )}
+        {showCalendar &&
+          (() => {
+            const adminSchedule = getCalendarScheduleContext(
+              pricing.daily_available_hours ?? 8,
+              pricing.saturday_available_hours ?? 0
+            );
+            return (
+              <AvailabilityCalendarDR
+                activeProjectsWindows={adminSchedule.windows}
+                workedByDate={adminSchedule.workedByDate}
+                compensatedByDate={adminSchedule.compensatedByDate}
+                nonWorkingWorkedDates={adminSchedule.nonWorkingWorkedDates}
+                dailyCapacityHours={pricing.daily_available_hours ?? 8}
+                saturdayHours={pricing.saturday_available_hours ?? 0}
+                estimatedDeliveryDateKey={
+                  (selectedProject && adminSchedule.byProjectId[selectedProject.id]?.endKey) ||
+                  selectedProject?.estimatedDeliveryDate
+                }
+                estimatedWorkingDays={
+                  selectedProject
+                    ? adminSchedule.byProjectId[selectedProject.id]?.workingDaysRemaining
+                    : undefined
+                }
+                budgetedHours={selectedProject?.budgetedHours}
+                showBudgetedHours={true}
+              />
+            );
+          })()}
       </main>
 
       {/* BARRA DE NAVEGACIÓN INFERIOR FIJA ESTILO APP NATIVA (iPhone / Android) */}
