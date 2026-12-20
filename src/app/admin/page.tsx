@@ -46,6 +46,8 @@ import AdminWorkHoursTracker from '@/components/AdminWorkHoursTracker';
 import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import AdminGoalClockGauge from '@/components/AdminGoalClockGauge';
 import AdminPendingQuotesPanel from '@/components/AdminPendingQuotesPanel';
+import AdminDiscountCodesPanel from '@/components/AdminDiscountCodesPanel';
+import { createDiscountCode } from '@/lib/discount-codes';
 import {
   generateContractPdfBytes,
   generateProjectLogbookPdfBytes,
@@ -872,11 +874,30 @@ export default function AdminDashboardPage() {
     const finalTotal = Math.max(0, Number((currentGross - applied).toFixed(2)));
     const finalDeposit50 = Number((finalTotal * 0.5).toFixed(2));
 
+    let generatedCode = '';
+    if (applied > 0 && (adminDiscountType === 'percent' || adminDiscountType === 'amount')) {
+      const rec = await createDiscountCode({
+        discountType: adminDiscountType,
+        discountValue: rawVal,
+        currency: selectedProject.currency,
+        clientName: selectedProject.clientName,
+        reason: adminDiscountReason.trim() || `Descuento aplicado a ${selectedProject.bookTitle}`,
+      });
+      generatedCode = rec.code;
+    }
+
+    const reasonWithCode =
+      applied > 0
+        ? [adminDiscountReason.trim(), generatedCode ? `Código ${generatedCode}` : '']
+            .filter(Boolean)
+            .join(' · ')
+        : '';
+
     await updateSelectedProject((p) => ({
       ...p,
       discountType: applied > 0 ? adminDiscountType : 'none',
       discountValue: applied > 0 ? rawVal : 0,
-      discountReason: applied > 0 ? adminDiscountReason.trim() : '',
+      discountReason: reasonWithCode,
       discountAmountApplied: applied,
       totalCost: finalTotal,
       deposit50: finalDeposit50,
@@ -884,7 +905,7 @@ export default function AdminDashboardPage() {
 
     setFeedbackMsg(
       applied > 0
-        ? `✓ Descuento de ${formatMoney(applied, selectedProject.currency)} aplicado. Nuevo total: ${formatMoney(
+        ? `✓ Descuento de ${formatMoney(applied, selectedProject.currency)} aplicado (Código alfanumérico generado: ${generatedCode}). Nuevo total: ${formatMoney(
             finalTotal,
             selectedProject.currency
           )}.`
@@ -1631,6 +1652,13 @@ export default function AdminDashboardPage() {
             onDownloadQuotePdf={handleDownloadQuotePdfForProject}
             onDeleteQuote={handleDeleteProjectDirect}
             onOpenNewQuoteForm={() => setShowQuickQuoteForm(true)}
+          />
+        )}
+
+        {/* GENERADOR EXCLUSIVO ADMIN DE CÓDIGOS ALFANUMÉRICOS DE DESCUENTO */}
+        {(showQuotes || showTariffs) && (
+          <AdminDiscountCodesPanel
+            defaultCurrency={pricing.default_currency || tarifarioCurrency || 'DOP'}
           />
         )}
 

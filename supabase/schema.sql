@@ -232,6 +232,32 @@ create policy "Solo Admin lee y edita metas privadas"
   using (public.is_admin())
   with check (public.is_admin());
 
+-- 7. Códigos alfanuméricos de descuento generados exclusivamente desde /admin
+create table if not exists public.discount_codes (
+  id uuid primary key default gen_random_uuid(),
+  code text not null unique,
+  discount_type text not null check (discount_type in ('percent', 'amount')),
+  discount_value numeric(12,2) not null check (discount_value > 0),
+  currency text not null default 'DOP',
+  reason text not null default 'Descuento autorizado por Administración gmDEI',
+  client_name text,
+  active boolean not null default true,
+  used_count integer not null default 0,
+  last_used_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+alter table public.discount_codes enable row level security;
+
+create policy "Solo Admin crea, edita y elimina códigos de descuento"
+  on public.discount_codes for all
+  using (public.is_admin())
+  with check (public.is_admin());
+
+create policy "Cotizador público valida códigos activos"
+  on public.discount_codes for select
+  using (active = true);
+
 -- =====================================================================================
 -- TRIGGER DE BLOQUEO SECUENCIAL ESTRICTO EN BACKEND (PROHIBIDO SALTAR ETAPAS)
 -- =====================================================================================

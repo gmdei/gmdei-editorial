@@ -30,6 +30,10 @@ import {
   calculateEstimatedDeliveryDR,
   estimateBudgetedHours,
 } from '@/lib/dr-calendar';
+import {
+  markDiscountCodeUsed,
+  validateDiscountCode,
+} from '@/lib/discount-codes';
 import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import { withBasePath } from '@/lib/audiobooks-config';
 import {
@@ -46,6 +50,7 @@ import {
   PenTool,
   ShieldCheck,
   Sparkles,
+  Tag,
   Upload,
   UserCheck,
 } from 'lucide-react';
@@ -77,7 +82,11 @@ export default function DynamicQuoter() {
   const [tableSpecifications, setTableSpecifications] = useState<string>('');
   const [includeEbookFluidLayout, setIncludeEbookFluidLayout] = useState<boolean>(false);
 
-  // Descuento / Rebaja opcional (% o monto directo en moneda seleccionada)
+  // Descuento autorizado únicamente mediante código alfanumérico emitido desde /admin
+  const [promoCodeInput, setPromoCodeInput] = useState<string>('');
+  const [appliedPromoCode, setAppliedPromoCode] = useState<string>('');
+  const [promoCodeError, setPromoCodeError] = useState<string>('');
+  const [isValidatingPromo, setIsValidatingPromo] = useState<boolean>(false);
   const [discountType, setDiscountType] = useState<DiscountType>('none');
   const [discountValue, setDiscountValue] = useState<string>('');
   const [discountReason, setDiscountReason] = useState<string>('');
@@ -136,19 +145,99 @@ export default function DynamicQuoter() {
     const urlParams =
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const urlCurrency = urlParams?.get('moneda')?.toUpperCase() as CurrencyCode | undefined;
+    const urlDiscountCode = (
+      urlParams?.get('descuento') ||
+      urlParams?.get('codigo') ||
+      ''
+    ).trim();
     const isValidUrlCurrency = SUPPORTED_CURRENCIES.some((c) => c.code === urlCurrency);
 
-    fetchPricingSettings().then((s) => {
+    fetchPricingSettings().then(async (s) => {
       setPricing(s);
-      if (isValidUrlCurrency && urlCurrency) {
-        setSelectedCurrency(urlCurrency);
-      } else if (s.default_currency) {
-        setSelectedCurrency(s.default_currency);
+      const effectiveCurrency: CurrencyCode =
+        isValidUrlCurrency && urlCurrency
+          ? urlCurrency
+          : s.default_currency || 'USD';
+      setSelectedCurrency(effectiveCurrency);
+
+      if (urlDiscountCode) {
+        setPromoCodeInput(urlDiscountCode.toUpperCase());
+        const validation = await validateDiscountCode({
+          rawCode: urlDiscountCode,
+          targetCurrency: effectiveCurrency,
+          pricing: s,
+        });
+        if (validation.valid) {
+          setAppliedPromoCode(validation.code);
+          setDiscountType(validation.discountType);
+          setDiscountValue(String(validation.discountValueInQuoteCurrency));
+          setDiscountReason(validation.reason);
+          setPromoCodeError('');
+        }
       }
     });
     setClientToday(new Date());
     setActiveCalendarWindows(getActiveProjectsCalendarWindows());
   }, []);
+
+  // Si el usuario cambia de moneda con un código de descuento aplicado, reconvertir el monto automáticamente
+  useEffect(() => {
+    if (!appliedPromoCode) return;
+    let active = true;
+    validateDiscountCode({
+      rawCode: appliedPromoCode,
+      targetCurrency: selectedCurrency,
+      pricing,
+    }).then((res) => {
+      if (!active) return;
+      if (res.valid) {
+        setDiscountType(res.discountType);
+        setDiscountValue(String(res.discountValueInQuoteCurrency));
+        setDiscountReason(res.reason);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [selectedCurrency, appliedPromoCode, pricing]);
+
+  const handleApplyPromoCode = async () => {
+    setPromoCodeError('');
+    if (!promoCodeInput.trim()) {
+      setPromoCodeError('Escribe el código alfanumérico que te envió gmDEI.');
+      return;
+    }
+    setIsValidatingPromo(true);
+    try {
+      const result = await validateDiscountCode({
+        rawCode: promoCodeInput,
+        targetCurrency: selectedCurrency,
+        pricing,
+      });
+      if (!result.valid) {
+        setPromoCodeError(result.error || 'Código inválido o desactivado.');
+        return;
+      }
+      setAppliedPromoCode(result.code);
+      setPromoCodeInput(result.code);
+      setDiscountType(result.discountType);
+      setDiscountValue(String(result.discountValueInQuoteCurrency));
+      setDiscountReason(result.reason);
+      setPdfBlobUrl('');
+    } finally {
+      setIsValidatingPromo(false);
+    }
+  };
+
+  const handleRemovePromoCode = () => {
+    setAppliedPromoCode('');
+    setPromoCodeInput('');
+    setPromoCodeError('');
+    setDiscountType('none');
+    setDiscountValue('');
+    setDiscountReason('');
+    setPdfBlobUrl('');
+  };
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -514,6 +603,9 @@ export default function DynamicQuoter() {
         estimatedDeliveryDate: deliveryProjection.estimatedDeliveryDateKey,
         budgetedHours: estimatedBudgetHours,
       });
+      if (appliedPromoCode) {
+        await markDiscountCodeUsed(appliedPromoCode);
+      }
       setActiveCalendarWindows(getActiveProjectsCalendarWindows());
       setQuoteSavedMsg(
         `✓ Cotización ${projectCode} registrada automáticamente en el Panel Administrativo (/admin).`
@@ -1928,21 +2020,17 @@ export default function DynamicQuoter() {
                   </div>
                 )}
 
-                {/* CAMPO DE DESCUENTO / REBAJA (% O DINERO) */}
+                {/* CÓDIGO DE DESCUENTO ALFANUMÉRICO (EMITIDO EXCLUSIVAMENTE DESDE /admin) */}
                 <div className="mt-3 rounded-2xl border border-[#DCE4E4] bg-[#F8FAFC] p-3.5 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#07517A]">
-                      Descuento / Rebaja (Opcional)
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#07517A]">
+                      <Tag className="h-3.5 w-3.5 text-[#E93416]" aria-hidden="true" />
+                      ¿Tienes un código de descuento?
                     </span>
-                    {discountType !== 'none' && (
+                    {appliedPromoCode && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setDiscountType('none');
-                          setDiscountValue('');
-                          setDiscountReason('');
-                          setPdfBlobUrl('');
-                        }}
+                        onClick={handleRemovePromoCode}
                         className="text-[11px] font-bold text-[#E93416] hover:underline"
                       >
                         Quitar
@@ -1950,98 +2038,60 @@ export default function DynamicQuoter() {
                     )}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDiscountType('none');
-                        setDiscountValue('');
-                        setPdfBlobUrl('');
-                      }}
-                      className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
-                        discountType === 'none'
-                          ? 'bg-[#07517A] text-white'
-                          : 'border border-[#DCE4E4] bg-white text-[#526C7A]'
-                      }`}
-                    >
-                      Sin desc.
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDiscountType('percent');
-                        setPdfBlobUrl('');
-                      }}
-                      className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
-                        discountType === 'percent'
-                          ? 'bg-[#28765A] text-white'
-                          : 'border border-[#DCE4E4] bg-white text-[#07517A]'
-                      }`}
-                    >
-                      Porcentaje (%)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDiscountType('amount');
-                        setPdfBlobUrl('');
-                      }}
-                      className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
-                        discountType === 'amount'
-                          ? 'bg-[#28765A] text-white'
-                          : 'border border-[#DCE4E4] bg-white text-[#07517A]'
-                      }`}
-                    >
-                      Dinero ({selectedCurrency})
-                    </button>
-                  </div>
-
-                  {discountType !== 'none' && (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-1">
-                      <div>
-                        <label
-                          htmlFor="quoteDiscountValue"
-                          className="block text-[10px] font-bold text-[#526C7A]"
-                        >
-                          {discountType === 'percent'
-                            ? 'Porcentaje de descuento (%)'
-                            : `Monto a rebajar (${selectedCurrency})`}
-                        </label>
-                        <input
-                          id="quoteDiscountValue"
-                          type="number"
-                          min="0"
-                          max={discountType === 'percent' ? 100 : undefined}
-                          step={discountType === 'percent' ? '1' : '0.01'}
-                          value={discountValue}
-                          onChange={(e) => {
-                            setDiscountValue(e.target.value);
-                            setPdfBlobUrl('');
-                          }}
-                          placeholder={discountType === 'percent' ? 'Ej. 10' : 'Ej. 2500'}
-                          className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-[#1E634B]"
-                        />
+                  {appliedPromoCode ? (
+                    <div className="rounded-xl border border-[#28765A]/40 bg-[#E8F2ED] px-3 py-2.5 text-xs text-[#1E634B]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-extrabold">{appliedPromoCode}</span>
+                        <span className="rounded-full bg-[#1E634B] px-2 py-0.5 text-[10px] font-bold text-white">
+                          ✓ Verificado
+                        </span>
                       </div>
-                      <div>
-                        <label
-                          htmlFor="quoteDiscountReason"
-                          className="block text-[10px] font-bold text-[#526C7A]"
-                        >
-                          Motivo / Nota (opcional)
-                        </label>
-                        <input
-                          id="quoteDiscountReason"
-                          type="text"
-                          value={discountReason}
-                          onChange={(e) => {
-                            setDiscountReason(e.target.value);
-                            setPdfBlobUrl('');
-                          }}
-                          placeholder="Ej. Cortesía / Pronto pago"
-                          className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 text-xs"
-                        />
-                      </div>
+                      <p className="mt-1 text-[11px] font-semibold">
+                        {discountReason || 'Descuento autorizado por Editora gmDEI.'}
+                      </p>
                     </div>
+                  ) : (
+                    <>
+                      <div className="flex gap-2">
+                        <label htmlFor="quotePromoCodeInput" className="sr-only">
+                          Código alfanumérico de descuento
+                        </label>
+                        <input
+                          id="quotePromoCodeInput"
+                          type="text"
+                          value={promoCodeInput}
+                          onChange={(e) => {
+                            setPromoCodeInput(e.target.value.toUpperCase());
+                            if (promoCodeError) setPromoCodeError('');
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleApplyPromoCode();
+                            }
+                          }}
+                          placeholder="Ej. GMD-XXXX-XXXXXX"
+                          className="min-h-[42px] flex-1 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-xs font-bold uppercase tracking-wider text-[#07517A]"
+                        />
+                        <button
+                          type="button"
+                          disabled={isValidatingPromo}
+                          onClick={handleApplyPromoCode}
+                          className="min-h-[42px] shrink-0 rounded-lg bg-[#07517A] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90 disabled:opacity-50"
+                        >
+                          {isValidatingPromo ? '...' : 'Aplicar'}
+                        </button>
+                      </div>
+                      {promoCodeError && (
+                        <p role="alert" className="text-[11px] font-bold text-[#C82A10]">
+                          {promoCodeError}
+                        </p>
+                      )}
+                      <p className="text-[10px] text-[#526C7A]">
+                        Los descuentos son autorizados y emitidos únicamente por Administración
+                        gmDEI mediante código alfanumérico.
+                      </p>
+                    </>
                   )}
                 </div>
 
