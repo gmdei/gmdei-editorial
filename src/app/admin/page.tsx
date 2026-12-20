@@ -202,10 +202,28 @@ export default function AdminDashboardPage() {
       setIsStandaloneApp(standalone);
       setIsIosDevice(/iphone|ipad|ipod/i.test(window.navigator.userAgent));
 
-      // Registrar Service Worker para permitir instalación PWA en Android Chrome e iOS Safari
+      // Registrar Service Worker con updateViaCache: 'none' para que iPhone y Android
+      // detecten nuevas versiones desplegadas en GitHub Pages automáticamente al abrir la App.
       if ('serviceWorker' in window.navigator) {
+        let refreshing = false;
+        const onControllerChange = () => {
+          if (refreshing) return;
+          refreshing = true;
+          window.location.reload();
+        };
+        window.navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
         window.navigator.serviceWorker
-          .register(withBasePath('/sw.js'))
+          .register(withBasePath('/sw.js'), { updateViaCache: 'none' })
+          .then((reg) => {
+            reg.update().catch(() => {});
+            const onVisible = () => {
+              if (document.visibilityState === 'visible') {
+                reg.update().catch(() => {});
+              }
+            };
+            document.addEventListener('visibilitychange', onVisible);
+          })
           .catch(() => {
             // Silencioso en entornos sin SW
           });
@@ -227,6 +245,28 @@ export default function AdminDashboardPage() {
       };
     }
   }, []);
+
+  // Forzar actualización real de datos y caché de la App Web (útil en iPhone PWA donde no hay botón Recargar)
+  const handleForceUpdateApp = async () => {
+    await loadAdminData();
+    if (typeof window !== 'undefined') {
+      try {
+        if ('caches' in window) {
+          const keys = await window.caches.keys();
+          await Promise.all(keys.map((k) => window.caches.delete(k)));
+        }
+        if ('serviceWorker' in window.navigator) {
+          const regs = await window.navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map((r) => r.update()));
+        }
+      } catch {
+        // Continuar recarga
+      }
+      const url = new URL(window.location.href);
+      url.searchParams.set('v', String(Date.now()));
+      window.location.replace(url.toString());
+    }
+  };
 
   const handleTriggerInstallApp = async () => {
     if (deferredInstallPrompt) {
@@ -1424,9 +1464,10 @@ export default function AdminDashboardPage() {
             )}
             <button
               type="button"
-              onClick={loadAdminData}
+              onClick={handleForceUpdateApp}
               className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-bold text-white hover:bg-white/20 sm:px-3"
-              aria-label="Actualizar datos"
+              aria-label="Actualizar a la última versión"
+              title="Buscar última versión y recargar App"
             >
               <RefreshCw className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
               <span className="hidden md:inline">Actualizar</span>
