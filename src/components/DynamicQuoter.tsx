@@ -932,7 +932,7 @@ export default function DynamicQuoter() {
                 </div>
               )}
 
-              {/* OPCIÓN DE DIAGRAMACIÓN FLUIDA PARA EBOOK (EPUB / KINDLE REFLOWABLE) */}
+              {/* SERVICIO ADICIONAL EN ÁREA DE MAQUETACIÓN: EBOOK FLUIDO (55 % DE LA DIAGRAMACIÓN) */}
               <div
                 className={`mt-4 rounded-xl border-2 p-4 transition ${
                   includeEbookFluidLayout
@@ -940,6 +940,12 @@ export default function DynamicQuoter() {
                     : 'border-[#DCE4E4] bg-[#FBFCFD] hover:border-[#07517A]/40'
                 }`}
               >
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-[#E93416]">
+                    ÁREA DE MAQUETACIÓN · SERVICIO ADICIONAL ({breakdown.ebookFluidPercent} % DE LA
+                    DIAGRAMACIÓN)
+                  </span>
+                </div>
                 <label className="flex cursor-pointer items-start gap-3">
                   <input
                     type="checkbox"
@@ -953,16 +959,19 @@ export default function DynamicQuoter() {
                   <div className="flex-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-bold text-[#07517A] sm:text-sm">
-                        Agregar Diagramación Fluida para eBook (EPUB / Kindle Reflowable)
+                        Incluir Diagramación Fluida para eBook (EPUB / Kindle Reflowable)
                       </span>
                       <span className="rounded-full bg-[#E93416]/10 px-2.5 py-0.5 text-xs font-bold text-[#E93416]">
-                        + {formatMoney(breakdown.ebookFluidUnitCost, selectedCurrency)}
+                        + {formatMoney(breakdown.ebookFluidUnitCost, selectedCurrency)} (
+                        {breakdown.ebookFluidPercent} %)
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-[#526C7A]">
-                      Texto fluido adaptable a Kindle, Apple Books, Kobo, tablets y móviles, con
-                      índice interactivo navegable, ajuste dinámico de tipografía y empaquetado
-                      EPUB / KDP listo para publicar.
+                      Servicio adicional de maquetación calculado automáticamente como el{' '}
+                      <strong>{breakdown.ebookFluidPercent} % del costo de diagramación</strong> (
+                      {formatMoney(breakdown.pagesCost, selectedCurrency)}). Incluye versión fluida
+                      adaptable a Kindle, Apple Books, Kobo, tablets y móviles con índice
+                      interactivo.
                     </p>
                   </div>
                 </label>
@@ -1803,7 +1812,9 @@ export default function DynamicQuoter() {
                 </div>
                 {includeEbookFluidLayout && (
                   <div className="flex justify-between text-[#07517A]">
-                    <span className="font-semibold">Diagramación fluida eBook (EPUB/Kindle)</span>
+                    <span className="font-semibold">
+                      eBook fluido adicional ({breakdown.ebookFluidPercent} % diagramación)
+                    </span>
                     <span className="font-bold">
                       {formatMoney(breakdown.ebookFluidCost, selectedCurrency)}
                     </span>

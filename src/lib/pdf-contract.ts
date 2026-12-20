@@ -61,7 +61,10 @@ export function calculateQuoteBreakdown(
   const imageEditUnitCost = toCur(pricing.image_edit_cost);
   const imageInsertUnitCost = toCur(pricing.image_insert_cost);
   const tableLayoutUnitCost = toCur(pricing.table_layout_cost);
-  const ebookFluidUnitCost = toCur(pricing.ebook_fluid_layout_cost ?? 95);
+  const ebookFluidPercent =
+    typeof pricing.ebook_fluid_percent === 'number' && pricing.ebook_fluid_percent > 0
+      ? pricing.ebook_fluid_percent
+      : 55;
 
   const pagesCost = toCur(Math.max(1, detectedPages) * pricing.base_rate_per_page);
   const conditionSurcharge = toCur(Number(pricing[conditionObj.surchargeKey] || 0));
@@ -76,6 +79,7 @@ export function calculateQuoteBreakdown(
       : 0;
   const tableCost =
     detectedTables > 0 ? toCur(detectedTables * pricing.table_layout_cost) : 0;
+  const ebookFluidUnitCost = Number((pagesCost * (ebookFluidPercent / 100)).toFixed(2));
   const ebookFluidCost = includeEbookFluidLayout ? ebookFluidUnitCost : 0;
 
   let customStagesDelta = 0;
@@ -112,6 +116,7 @@ export function calculateQuoteBreakdown(
     imageEditUnitCost,
     imageInsertUnitCost,
     tableLayoutUnitCost,
+    ebookFluidPercent,
     ebookFluidUnitCost,
     conditionObj,
     pagesCost,
@@ -364,7 +369,7 @@ export async function generateContractPdfBytes(
 
   if (payload.includeEbookFluidLayout) {
     costRows.push([
-      'Diagramacion fluida para eBook (EPUB / Kindle Reflowable)',
+      `Servicio adicional de maquetacion: eBook fluido EPUB/Kindle (${breakdown.ebookFluidPercent}% de diagramacion)`,
       formatMoney(breakdown.ebookFluidCost, cur),
     ]);
   }

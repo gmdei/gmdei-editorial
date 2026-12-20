@@ -562,6 +562,10 @@ export async function fetchPricingSettings(): Promise<PricingSettings> {
             data.ebook_fluid_layout_cost != null
               ? Number(data.ebook_fluid_layout_cost)
               : DEFAULT_PRICING_SETTINGS.ebook_fluid_layout_cost,
+          ebook_fluid_percent:
+            data.ebook_fluid_percent != null
+              ? Number(data.ebook_fluid_percent)
+              : DEFAULT_PRICING_SETTINGS.ebook_fluid_percent,
           extra_round_cost: Number(data.extra_round_cost),
           extra_printed_sample_cost: Number(data.extra_printed_sample_cost),
           whatsapp_official: data.whatsapp_official || DEFAULT_PRICING_SETTINGS.whatsapp_official,

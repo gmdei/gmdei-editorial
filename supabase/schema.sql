@@ -55,7 +55,8 @@ create table if not exists public.pricing_settings (
   image_edit_cost numeric(12,6) not null default 15.000000,              -- Costo por edición de imagen detectada
   image_insert_cost numeric(12,6) not null default 18.000000,            -- Costo por inclusión de imagen nueva
   table_layout_cost numeric(12,6) not null default 25.000000,            -- Costo por maquetación de tabla
-  ebook_fluid_layout_cost numeric(12,6) not null default 95.000000,      -- Costo por diagramación fluida para eBook (EPUB/Kindle)
+  ebook_fluid_layout_cost numeric(12,6) not null default 95.000000,      -- Referencia legacy
+  ebook_fluid_percent numeric(6,2) not null default 55.00,               -- Servicio adicional eBook fluido (% sobre la diagramación)
   extra_round_cost numeric(12,6) not null default 85.000000,             -- Costo por ronda de corrección extra
   extra_printed_sample_cost numeric(12,6) not null default 95.000000,    -- Costo por muestra física impresa extra
   whatsapp_official text not null default '59170000000',

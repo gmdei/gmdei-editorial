@@ -805,7 +805,6 @@ export default function AdminDashboardPage() {
       | 'image_edit_cost'
       | 'image_insert_cost'
       | 'table_layout_cost'
-      | 'ebook_fluid_layout_cost'
       | 'extra_round_cost'
       | 'extra_printed_sample_cost'
     >,
@@ -831,7 +830,6 @@ export default function AdminDashboardPage() {
       | 'image_edit_cost'
       | 'image_insert_cost'
       | 'table_layout_cost'
-      | 'ebook_fluid_layout_cost'
       | 'extra_round_cost'
       | 'extra_printed_sample_cost'
     >;
@@ -848,7 +846,6 @@ export default function AdminDashboardPage() {
     { key: 'image_edit_cost', label: 'Edición de imagen' },
     { key: 'image_insert_cost', label: 'Imagen nueva' },
     { key: 'table_layout_cost', label: 'Maquetación tabla' },
-    { key: 'ebook_fluid_layout_cost', label: 'Diagramación fluida eBook (EPUB/Kindle)', highlight: true },
     { key: 'extra_round_cost', label: 'Ronda de corrección extra', highlight: true },
     { key: 'extra_printed_sample_cost', label: 'Muestra física extra', highlight: true },
   ];
@@ -1890,7 +1887,46 @@ export default function AdminDashboardPage() {
                 );
               })}
 
-              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5 sm:col-span-2">
+              {/* Porcentaje del servicio adicional eBook fluido sobre la diagramación (por defecto 55 %) */}
+              <div className="rounded-xl border-2 border-[#07517A]/35 bg-[#F0F6FA] p-3.5 sm:col-span-2">
+                <label
+                  htmlFor="ebookFluidPercentInput"
+                  className="block text-xs font-bold text-[#07517A]"
+                >
+                  Maquetación · Servicio adicional eBook Fluido (% de la diagramación)
+                </label>
+                <div className="mt-1.5 flex items-center gap-2">
+                  <input
+                    id="ebookFluidPercentInput"
+                    type="number"
+                    min="0"
+                    max="200"
+                    step="1"
+                    value={pricing.ebook_fluid_percent ?? 55}
+                    onChange={(e) =>
+                      setPricing({
+                        ...pricing,
+                        ebook_fluid_percent: Math.max(0, Number(e.target.value)),
+                      })
+                    }
+                    className="w-28 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#07517A]"
+                  />
+                  <span className="text-sm font-bold text-[#E93416]">%</span>
+                  <span className="text-[11px] font-semibold text-[#526C7A]">
+                    Ej. 55 % → en un libro de 100 págs suma{' '}
+                    {formatMoney(
+                      convertUsdToCurrency(
+                        100 * pricing.base_rate_per_page * ((pricing.ebook_fluid_percent ?? 55) / 100),
+                        tarifarioCurrency,
+                        pricing.exchange_rates
+                      ),
+                      tarifarioCurrency
+                    )}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
                 <label htmlFor="officialWhatsapp" className="block text-xs font-bold text-[#E93416]">
                   WhatsApp Oficial gmDEI
                 </label>
@@ -1903,7 +1939,7 @@ export default function AdminDashboardPage() {
                 />
               </div>
 
-              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5 sm:col-span-2">
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
                 <label htmlFor="officialEmail" className="block text-xs font-bold text-[#E93416]">
                   Email Oficial gmDEI
                 </label>

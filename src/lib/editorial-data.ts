@@ -187,6 +187,7 @@ export interface PricingSettings {
   image_insert_cost: number;
   table_layout_cost: number;
   ebook_fluid_layout_cost: number;
+  ebook_fluid_percent: number;
   extra_round_cost: number;
   extra_printed_sample_cost: number;
   whatsapp_official: string;
@@ -391,6 +392,7 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   image_insert_cost: 18,
   table_layout_cost: 25,
   ebook_fluid_layout_cost: 95,
+  ebook_fluid_percent: 55,
   extra_round_cost: 85,
   extra_printed_sample_cost: 95,
   whatsapp_official: '59170000000',
