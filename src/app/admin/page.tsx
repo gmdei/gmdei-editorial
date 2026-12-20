@@ -20,15 +20,19 @@ import {
   getExchangeRateForCurrency,
 } from '@/lib/editorial-data';
 import {
+  AdminPrivateGoalSettings,
   AuthSessionUser,
+  DEFAULT_ADMIN_PRIVATE_GOAL,
   authenticateUser,
   createAuditLogEntry,
+  fetchAdminPrivateGoalSettings,
   fetchPricingSettings,
   getActiveProjectsCalendarWindows,
   getActiveSession,
   getBlockingPreviousStage,
   getLocalProjects,
   isStageUnlocked,
+  saveAdminPrivateGoalSettings,
   saveEmittedQuoteProject,
   saveOrUpdateProject,
   savePricingSettings,
@@ -38,6 +42,7 @@ import {
 import { calculateEstimatedDeliveryDR } from '@/lib/dr-calendar';
 import AdminWorkHoursTracker from '@/components/AdminWorkHoursTracker';
 import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
+import AdminGoalClockGauge from '@/components/AdminGoalClockGauge';
 import {
   generateContractPdfBytes,
   generateProjectLogbookPdfBytes,
@@ -77,6 +82,9 @@ export default function AdminDashboardPage() {
 
   // Datos Administrativos
   const [pricing, setPricing] = useState<PricingSettings>(DEFAULT_PRICING_SETTINGS);
+  const [goalSettings, setGoalSettings] = useState<AdminPrivateGoalSettings>(
+    DEFAULT_ADMIN_PRIVATE_GOAL
+  );
   const [tarifarioCurrency, setTarifarioCurrency] = useState<CurrencyCode>('DOP');
   const [projects, setProjects] = useState<EditorialProject[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
@@ -111,6 +119,8 @@ export default function AdminDashboardPage() {
     if (currentPricing.default_currency) {
       setTarifarioCurrency(currentPricing.default_currency);
     }
+    const currentGoal = await fetchAdminPrivateGoalSettings();
+    setGoalSettings(currentGoal);
     const list = getLocalProjects();
     setProjects(list);
     if (list.length > 0 && !selectedProjectId) {
@@ -1151,6 +1161,17 @@ export default function AdminDashboardPage() {
             {errorMsg}
           </div>
         )}
+
+        {/* RELOJ DE META FINANCIERA Y PRECIO/HORA INTERNO (EXCLUSIVO ADMIN · OCULTO EN WEB PÚBLICA) */}
+        <AdminGoalClockGauge
+          projects={projects}
+          pricing={pricing}
+          goalSettings={goalSettings}
+          onSaveGoalSettings={async (next) => {
+            await saveAdminPrivateGoalSettings(next);
+            setGoalSettings(next);
+          }}
+        />
 
         {/* ==============================================================
             SECCIÓN PRINCIPAL: GESTIÓN DE PROYECTO POR ETAPAS (1 A 11)

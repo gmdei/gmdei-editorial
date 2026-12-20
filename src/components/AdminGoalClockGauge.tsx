@@ -1,0 +1,466 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  CurrencyCode,
+  EditorialProject,
+  PricingSettings,
+  SUPPORTED_CURRENCIES,
+  formatMoney,
+  getExchangeRateForCurrency,
+} from '@/lib/editorial-data';
+import { AdminPrivateGoalSettings } from '@/lib/supabase';
+import {
+  Clock,
+  Lock,
+  Save,
+  Target,
+  TrendingUp,
+} from 'lucide-react';
+
+interface AdminGoalClockGaugeProps {
+  projects: EditorialProject[];
+  pricing: PricingSettings;
+  goalSettings: AdminPrivateGoalSettings;
+  onSaveGoalSettings: (next: AdminPrivateGoalSettings) => Promise<void>;
+}
+
+/**
+ * Reloj / Velocímetro Privado de Meta Financiera y Precio por Hora Interno (EXCLUSIVO /admin).
+ * - Nunca se muestra en la página pública (/) ni en el portal del cliente (/mi-proyecto).
+ * - El precio por hora es 100 % independiente del tarifario público.
+ * - Calcula automáticamente en qué nivel de la meta estamos y cuánto falta según
+ *   proyectos confirmados y cotizaciones emitidas (convirtiendo cualquier moneda a la moneda de la meta).
+ */
+export default function AdminGoalClockGauge({
+  projects,
+  pricing,
+  goalSettings,
+  onSaveGoalSettings,
+}: AdminGoalClockGaugeProps) {
+  const [draft, setDraft] = useState<AdminPrivateGoalSettings>(goalSettings);
+  const [includeQuotesInNeedle, setIncludeQuotesInNeedle] = useState<boolean>(true);
+  const [savedToast, setSavedToast] = useState<string>('');
+
+  // Sincronizar si el padre recarga desde localStorage/Supabase
+  React.useEffect(() => {
+    setDraft(goalSettings);
+  }, [goalSettings]);
+
+  const metrics = useMemo(() => {
+    const goalRate = getExchangeRateForCurrency(draft.goalCurrency, pricing.exchange_rates);
+
+    const toGoalCurrency = (amount: number, fromCurrency: CurrencyCode, projectRate?: number) => {
+      if (fromCurrency === draft.goalCurrency) return amount;
+      const fromRate =
+        projectRate && projectRate > 0
+          ? projectRate
+          : getExchangeRateForCurrency(fromCurrency, pricing.exchange_rates);
+      const inUsd = amount / (fromRate || 1);
+      return Number((inUsd * goalRate).toFixed(2));
+    };
+
+    let confirmedTotal = 0;
+    let confirmedCount = 0;
+    let quotedTotal = 0;
+    let quotedCount = 0;
+    let totalWorkedSecondsAll = 0;
+    let totalBudgetedHoursAll = 0;
+
+    for (const p of projects) {
+      const converted = toGoalCurrency(p.totalCost || 0, p.currency || 'USD', p.exchangeRate);
+      totalWorkedSecondsAll += p.workedSeconds || 0;
+      totalBudgetedHoursAll += p.budgetedHours || 0;
+
+      if (p.projectStatus === 'active' || p.projectStatus === 'completed') {
+        confirmedTotal += converted;
+        confirmedCount += 1;
+      } else {
+        // quoted, pending_human_review, pending_payment_validation
+        quotedTotal += converted;
+        quotedCount += 1;
+      }
+    }
+
+    const combinedTotal = Number((confirmedTotal + quotedTotal).toFixed(2));
+    const activeGaugeAmount = includeQuotesInNeedle ? combinedTotal : confirmedTotal;
+    const goalTarget = Math.max(1, draft.goalAmount || 1);
+
+    const confirmedPct = Math.min(100, (confirmedTotal / goalTarget) * 100);
+    const combinedPct = Math.min(100, (combinedTotal / goalTarget) * 100);
+    const activeRawPct = (activeGaugeAmount / goalTarget) * 100;
+    const clampedNeedlePct = Math.min(100, Math.max(0, activeRawPct));
+
+    const missingAmount = Math.max(0, Number((goalTarget - activeGaugeAmount).toFixed(2)));
+    const exceededAmount = Math.max(0, Number((activeGaugeAmount - goalTarget).toFixed(2)));
+
+    const hourlyRate = Math.max(1, draft.internalHourlyRate || 1);
+    const hoursNeededForRemaining =
+      missingAmount > 0 ? Number((missingAmount / hourlyRate).toFixed(1)) : 0;
+    const totalHoursForGoal = Number((goalTarget / hourlyRate).toFixed(1));
+    const workedHoursTotal = Number((totalWorkedSecondsAll / 3600).toFixed(2));
+    const workedValueAtInternalRate = Number((workedHoursTotal * hourlyRate).toFixed(2));
+
+    return {
+      confirmedTotal: Number(confirmedTotal.toFixed(2)),
+      confirmedCount,
+      quotedTotal: Number(quotedTotal.toFixed(2)),
+      quotedCount,
+      combinedTotal,
+      activeGaugeAmount,
+      goalTarget,
+      confirmedPct,
+      combinedPct,
+      activeRawPct,
+      clampedNeedlePct,
+      missingAmount,
+      exceededAmount,
+      hoursNeededForRemaining,
+      totalHoursForGoal,
+      workedHoursTotal,
+      workedValueAtInternalRate,
+      totalBudgetedHoursAll,
+    };
+  }, [projects, pricing.exchange_rates, draft, includeQuotesInNeedle]);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSaveGoalSettings(draft);
+    setSavedToast('✓ Meta privada y precio por hora interno guardados.');
+    window.setTimeout(() => setSavedToast(''), 3500);
+  };
+
+  // Geometría del reloj semicircular (180°: de -90° izquierda a +90° derecha)
+  const radius = 104;
+  const circumferenceHalf = Math.PI * radius; // ~326.73
+  const confirmedDash = (metrics.confirmedPct / 100) * circumferenceHalf;
+  const combinedDash = (metrics.combinedPct / 100) * circumferenceHalf;
+  const needleAngleDeg = -90 + (metrics.clampedNeedlePct / 100) * 180;
+
+  return (
+    <section
+      aria-labelledby="admin-goal-clock-heading"
+      className="rounded-2xl border-2 border-[#07517A]/30 bg-white p-6 shadow-sm sm:p-7"
+    >
+      {/* Cabecera privada */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] pb-4">
+        <div>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#193847] px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-widest text-[#FFC0AE]">
+            <Lock className="h-3 w-3" aria-hidden="true" />
+            SOLO ADMINISTRADOR · PRIVADO (NO VISIBLE EN LA WEB PÚBLICA)
+          </span>
+          <h2
+            id="admin-goal-clock-heading"
+            className="font-editorial mt-2 text-2xl font-bold text-[#07517A]"
+          >
+            Reloj de Meta Financiera y Precio por Hora Interno
+          </h2>
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-[#DCE4E4] bg-[#F8FAFC] px-3.5 py-2 text-xs font-bold text-[#07517A]">
+          <input
+            type="checkbox"
+            checked={includeQuotesInNeedle}
+            onChange={(e) => setIncludeQuotesInNeedle(e.target.checked)}
+            className="h-4 w-4 accent-[#E93416]"
+          />
+          Incluir cotizaciones emitidas en el reloj
+        </label>
+      </div>
+
+      <div className="mt-6 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-center">
+        {/* COLUMNA IZQUIERDA (6 cols): RELOJ / VELOCÍMETRO DE META */}
+        <div className="flex flex-col items-center rounded-2xl border border-[#DCE4E4] bg-gradient-to-b from-[#F8FAFC] to-white p-6 lg:col-span-6">
+          <p className="font-mono text-xs font-bold uppercase tracking-widest text-[#526C7A]">
+            {draft.goalPeriodLabel || 'Meta gmDEI'} · {draft.goalCurrency}
+          </p>
+
+          {/* SVG Reloj Semicircular con Aguja y 2 arcos (Confirmados + Cotizaciones) */}
+          <div className="relative mt-2 w-full max-w-[320px]">
+            <svg
+              viewBox="0 0 260 155"
+              role="img"
+              aria-label={`Nivel de meta alcanzado: ${Math.round(metrics.activeRawPct)} por ciento`}
+              className="w-full overflow-visible"
+            >
+              {/* Fondo del arco (0% a 100%) */}
+              <path
+                d="M 26 132 A 104 104 0 0 1 234 132"
+                fill="none"
+                stroke="#E2E8F0"
+                strokeWidth="20"
+                strokeLinecap="round"
+              />
+
+              {/* Arco de cotizaciones + confirmados (naranja suave / proyección) */}
+              {includeQuotesInNeedle && (
+                <path
+                  d="M 26 132 A 104 104 0 0 1 234 132"
+                  fill="none"
+                  stroke="#F59E0B"
+                  strokeOpacity="0.45"
+                  strokeWidth="20"
+                  strokeLinecap="round"
+                  strokeDasharray={`${combinedDash} ${circumferenceHalf}`}
+                />
+              )}
+
+              {/* Arco de proyectos confirmados (azul / verde) */}
+              <path
+                d="M 26 132 A 104 104 0 0 1 234 132"
+                fill="none"
+                stroke={metrics.activeRawPct >= 100 ? '#28765A' : '#07517A'}
+                strokeWidth="20"
+                strokeLinecap="round"
+                strokeDasharray={`${confirmedDash} ${circumferenceHalf}`}
+              />
+
+              {/* Marcas del reloj (0%, 25%, 50%, 75%, 100%) */}
+              {[0, 25, 50, 75, 100].map((pct) => {
+                const rad = ((-180 + (pct / 100) * 180) * Math.PI) / 180;
+                const x1 = 130 + Math.cos(rad) * 84;
+                const y1 = 132 + Math.sin(rad) * 84;
+                const x2 = 130 + Math.cos(rad) * 92;
+                const y2 = 132 + Math.sin(rad) * 92;
+                return (
+                  <line
+                    key={pct}
+                    x1={x1}
+                    y1={y1}
+                    x2={x2}
+                    y2={y2}
+                    stroke="#64748B"
+                    strokeWidth="2"
+                  />
+                );
+              })}
+
+              {/* Aguja del reloj */}
+              <g
+                transform={`translate(130, 132) rotate(${needleAngleDeg})`}
+                style={{ transition: 'transform 0.55s cubic-bezier(0.16, 1, 0.3, 1)' }}
+              >
+                <line
+                  x1="0"
+                  y1="8"
+                  x2="0"
+                  y2="-86"
+                  stroke="#E93416"
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                />
+                <circle cx="0" cy="0" r="8" fill="#07517A" stroke="#FFFFFF" strokeWidth="3" />
+              </g>
+
+              {/* Etiquetas 0% y 100% */}
+              <text x="20" y="150" fontSize="10" fontWeight="700" fill="#64748B">
+                0%
+              </text>
+              <text x="119" y="18" fontSize="10" fontWeight="700" fill="#64748B">
+                50%
+              </text>
+              <text x="218" y="150" fontSize="10" fontWeight="700" fill="#1E634B">
+                100%
+              </text>
+            </svg>
+
+            {/* Lectura central debajo de la aguja */}
+            <div className="mt-1 text-center">
+              <p className="font-editorial text-4xl font-bold text-[#07517A]">
+                {Math.round(metrics.activeRawPct)} %
+              </p>
+              <p className="mt-0.5 text-xs font-bold text-[#425B69]">
+                {formatMoney(metrics.activeGaugeAmount, draft.goalCurrency)} de{' '}
+                {formatMoney(metrics.goalTarget, draft.goalCurrency)}
+              </p>
+            </div>
+          </div>
+
+          {/* Tarjeta destacada: Qué nos falta para la meta */}
+          <div
+            className={`mt-4 w-full rounded-xl border-2 p-4 text-center ${
+              metrics.missingAmount === 0
+                ? 'border-[#28765A] bg-[#E8F2ED]'
+                : 'border-[#E93416]/35 bg-[#FFF5F2]'
+            }`}
+          >
+            {metrics.missingAmount === 0 ? (
+              <>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#1E634B]">
+                  🎉 ¡META ALCANZADA!
+                </p>
+                <p className="font-editorial mt-0.5 text-xl font-bold text-[#1E634B]">
+                  Superada por + {formatMoney(metrics.exceededAmount, draft.goalCurrency)}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-xs font-bold uppercase tracking-wider text-[#C82A10]">
+                  Lo que nos falta para llegar a la meta
+                </p>
+                <p className="font-editorial mt-0.5 text-2xl font-bold text-[#E93416]">
+                  {formatMoney(metrics.missingAmount, draft.goalCurrency)}
+                </p>
+                <p className="mt-1 text-xs font-semibold text-[#193847]">
+                  Equivale a <strong>~{metrics.hoursNeededForRemaining} horas</strong> de trabajo a tu
+                  valor interno de{' '}
+                  <strong>{formatMoney(draft.internalHourlyRate, draft.goalCurrency)}/h</strong>
+                </p>
+              </>
+            )}
+          </div>
+
+          {/* Leyenda de arcos */}
+          <div className="mt-3 flex flex-wrap justify-center gap-4 text-[11px] font-semibold text-[#526C7A]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-[#07517A]" />
+              Proyectos confirmados ({metrics.confirmedCount}):{' '}
+              <strong>{formatMoney(metrics.confirmedTotal, draft.goalCurrency)}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
+              Cotizaciones por cerrar ({metrics.quotedCount}):{' '}
+              <strong>{formatMoney(metrics.quotedTotal, draft.goalCurrency)}</strong>
+            </span>
+          </div>
+        </div>
+
+        {/* COLUMNA DERECHA (6 cols): CONFIGURACIÓN PRIVADA + MÉTRICAS POR HORA */}
+        <div className="space-y-5 lg:col-span-6">
+          <form
+            onSubmit={handleSave}
+            className="rounded-2xl border border-[#DCE4E4] bg-[#F7F4EE]/70 p-5 space-y-4"
+          >
+            <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#07517A]">
+              <Target className="h-4 w-4 text-[#E93416]" aria-hidden="true" />
+              Configurar Meta y Precio por Hora (Independiente al Tarifario)
+            </div>
+
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <div>
+                <label htmlFor="goalCurrencyInput" className="block text-xs font-bold text-[#07517A]">
+                  Moneda de la Meta
+                </label>
+                <select
+                  id="goalCurrencyInput"
+                  value={draft.goalCurrency}
+                  onChange={(e) =>
+                    setDraft({ ...draft, goalCurrency: e.target.value as CurrencyCode })
+                  }
+                  className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold text-[#07517A]"
+                >
+                  {SUPPORTED_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code} — {c.name} ({c.symbol})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="goalPeriodLabel" className="block text-xs font-bold text-[#07517A]">
+                  Nombre / Período de la Meta
+                </label>
+                <input
+                  id="goalPeriodLabel"
+                  type="text"
+                  value={draft.goalPeriodLabel}
+                  onChange={(e) => setDraft({ ...draft, goalPeriodLabel: e.target.value })}
+                  placeholder="Ej. Meta Diciembre 2026"
+                  className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="goalAmountInput" className="block text-xs font-bold text-[#07517A]">
+                  Monto Meta ({draft.goalCurrency}) *
+                </label>
+                <input
+                  id="goalAmountInput"
+                  type="number"
+                  min="1"
+                  step="100"
+                  value={draft.goalAmount}
+                  onChange={(e) =>
+                    setDraft({ ...draft, goalAmount: Math.max(1, Number(e.target.value)) })
+                  }
+                  className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#07517A]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="internalHourlyRateInput"
+                  className="block text-xs font-bold text-[#E93416]"
+                >
+                  Precio por Hora Interno ({draft.goalCurrency}/h) *
+                </label>
+                <input
+                  id="internalHourlyRateInput"
+                  type="number"
+                  min="1"
+                  step="10"
+                  value={draft.internalHourlyRate}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      internalHourlyRate: Math.max(1, Number(e.target.value)),
+                    })
+                  }
+                  className="mt-1 w-full rounded-lg border border-[#E93416]/60 bg-white px-3 py-2 font-mono text-sm font-bold text-[#E93416]"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] font-semibold text-[#526C7A]">
+                Independiente del tarifario · Invisible para clientes
+              </span>
+              <button
+                type="submit"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90"
+              >
+                <Save className="h-3.5 w-3.5" aria-hidden="true" /> Guardar Meta Privada
+              </button>
+            </div>
+
+            {savedToast && (
+              <p role="status" className="text-xs font-bold text-[#1E634B]">
+                {savedToast}
+              </p>
+            )}
+          </form>
+
+          {/* Tarjetas de lectura rápida basadas en tu precio por hora interno */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="rounded-xl border border-[#DCE4E4] bg-white p-4">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[#526C7A]">
+                <Clock className="h-3.5 w-3.5 text-[#07517A]" aria-hidden="true" />
+                Horas para cumplir la meta
+              </span>
+              <p className="mt-1 font-editorial text-2xl font-bold text-[#07517A]">
+                {metrics.totalHoursForGoal} h totales
+              </p>
+              <span className="block text-[11px] text-[#526C7A]">
+                Horas registradas en cronómetro: <strong>{metrics.workedHoursTotal} h</strong>
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-[#DCE4E4] bg-white p-4">
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase text-[#526C7A]">
+                <TrendingUp className="h-3.5 w-3.5 text-[#28765A]" aria-hidden="true" />
+                Valor de tus horas trabajadas
+              </span>
+              <p className="mt-1 font-editorial text-2xl font-bold text-[#1E634B]">
+                {formatMoney(metrics.workedValueAtInternalRate, draft.goalCurrency)}
+              </p>
+              <span className="block text-[11px] text-[#526C7A]">
+                Calculado a {formatMoney(draft.internalHourlyRate, draft.goalCurrency)}/hora
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

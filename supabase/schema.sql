@@ -211,6 +211,25 @@ create table if not exists public.stage_audit_logs (
 create index if not exists idx_stage_audit_logs_project_stage
   on public.stage_audit_logs (project_id, stage_number, created_at desc);
 
+-- 7. Configuración Privada de Meta Financiera y Precio/Hora Interno (EXCLUSIVO ADMIN)
+create table if not exists public.admin_private_settings (
+  id int primary key default 1 check (id = 1),
+  goal_currency text not null default 'DOP' check (goal_currency in ('USD', 'DOP', 'EUR', 'BOB', 'MXN', 'COP')),
+  goal_amount numeric(12,2) not null default 150000.00,
+  goal_period_label text not null default 'Meta Mensual gmDEI',
+  internal_hourly_rate numeric(12,2) not null default 1500.00,
+  updated_at timestamptz not null default now()
+);
+
+insert into public.admin_private_settings (id) values (1) on conflict (id) do nothing;
+
+alter table public.admin_private_settings enable row level security;
+
+create policy "Solo Admin lee y edita metas privadas"
+  on public.admin_private_settings for all
+  using (public.is_admin())
+  with check (public.is_admin());
+
 -- =====================================================================================
 -- TRIGGER DE BLOQUEO SECUENCIAL ESTRICTO EN BACKEND (PROHIBIDO SALTAR ETAPAS)
 -- =====================================================================================

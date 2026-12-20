@@ -42,6 +42,21 @@ const STORAGE_KEYS = {
   PROJECTS: 'gmdei_projects_v2',
   LEGACY_PROJECTS: 'gmdei_projects_v1',
   SESSION: 'gmdei_active_session_v1',
+  ADMIN_PRIVATE_GOAL: 'gmdei_admin_private_goal_v1',
+};
+
+export interface AdminPrivateGoalSettings {
+  goalCurrency: CurrencyCode;
+  goalAmount: number;
+  goalPeriodLabel: string;
+  internalHourlyRate: number;
+}
+
+export const DEFAULT_ADMIN_PRIVATE_GOAL: AdminPrivateGoalSettings = {
+  goalCurrency: 'DOP',
+  goalAmount: 150000,
+  goalPeriodLabel: 'Meta Mensual gmDEI',
+  internalHourlyRate: 1500,
 };
 
 export interface AuthSessionUser {
@@ -666,6 +681,68 @@ export async function savePricingSettings(settings: PricingSettings): Promise<vo
       await supabase
         .from('pricing_settings')
         .upsert({ id: 1, ...settings, updated_at: new Date().toISOString() });
+    } catch {
+      // Guardado local garantizado
+    }
+  }
+}
+
+/**
+ * Configuración privada del Administrador (Monto Meta y Precio/Hora interno).
+ * NUNCA se expone en la página pública ni en el portal del cliente.
+ */
+export async function fetchAdminPrivateGoalSettings(): Promise<AdminPrivateGoalSettings> {
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('admin_private_settings')
+        .select('*')
+        .eq('id', 1)
+        .single();
+      if (!error && data) {
+        return {
+          goalCurrency: (data.goal_currency as CurrencyCode) || 'DOP',
+          goalAmount: Number(data.goal_amount) || DEFAULT_ADMIN_PRIVATE_GOAL.goalAmount,
+          goalPeriodLabel:
+            data.goal_period_label || DEFAULT_ADMIN_PRIVATE_GOAL.goalPeriodLabel,
+          internalHourlyRate:
+            Number(data.internal_hourly_rate) || DEFAULT_ADMIN_PRIVATE_GOAL.internalHourlyRate,
+        };
+      }
+    } catch {
+      // Fallback a localStorage
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    const raw = localStorage.getItem(STORAGE_KEYS.ADMIN_PRIVATE_GOAL);
+    if (raw) {
+      try {
+        return { ...DEFAULT_ADMIN_PRIVATE_GOAL, ...JSON.parse(raw) };
+      } catch {
+        return DEFAULT_ADMIN_PRIVATE_GOAL;
+      }
+    }
+  }
+  return DEFAULT_ADMIN_PRIVATE_GOAL;
+}
+
+export async function saveAdminPrivateGoalSettings(
+  settings: AdminPrivateGoalSettings
+): Promise<void> {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem(STORAGE_KEYS.ADMIN_PRIVATE_GOAL, JSON.stringify(settings));
+  }
+  if (supabase) {
+    try {
+      await supabase.from('admin_private_settings').upsert({
+        id: 1,
+        goal_currency: settings.goalCurrency,
+        goal_amount: settings.goalAmount,
+        goal_period_label: settings.goalPeriodLabel,
+        internal_hourly_rate: settings.internalHourlyRate,
+        updated_at: new Date().toISOString(),
+      });
     } catch {
       // Guardado local garantizado
     }
