@@ -45,6 +45,7 @@ import { calculateEstimatedDeliveryDR } from '@/lib/dr-calendar';
 import AdminWorkHoursTracker from '@/components/AdminWorkHoursTracker';
 import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import AdminGoalClockGauge from '@/components/AdminGoalClockGauge';
+import AdminPendingQuotesPanel from '@/components/AdminPendingQuotesPanel';
 import {
   generateContractPdfBytes,
   generateProjectLogbookPdfBytes,
@@ -54,6 +55,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BookCheck,
+  CalendarDays,
   CheckCircle2,
   ChevronDown,
   Clock,
@@ -61,21 +63,34 @@ import {
   ExternalLink,
   FileCheck2,
   FileText,
+  FolderKanban,
+  Gauge,
   History,
+  LayoutGrid,
   Lock,
   LogOut,
   PackageCheck,
   PlusCircle,
+  ReceiptText,
   RefreshCw,
   Save,
   Send,
   Settings,
   ShieldAlert,
+  Smartphone,
   Trash2,
   Upload,
   UserCheck,
   Users,
+  X,
 } from 'lucide-react';
+
+type AdminTab = 'all' | 'quotes' | 'projects' | 'meta' | 'calendar' | 'tariffs';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 export default function AdminDashboardPage() {
   const [session, setSession] = useState<AuthSessionUser | null>(null);
@@ -116,6 +131,14 @@ export default function AdminDashboardPage() {
   const [isSendingStage, setIsSendingStage] = useState<boolean>(false);
   const [isGeneratingLogbook, setIsGeneratingLogbook] = useState<boolean>(false);
 
+  // Navegación estilo App móvil (iPhone / Android) y pestañas escritorio
+  const [activeTab, setActiveTab] = useState<AdminTab>('all');
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandaloneApp, setIsStandaloneApp] = useState<boolean>(false);
+  const [isIosDevice, setIsIosDevice] = useState<boolean>(false);
+  const [showInstallHelpModal, setShowInstallHelpModal] = useState<boolean>(false);
+
   const loadAdminData = async () => {
     const currentPricing = await fetchPricingSettings();
     setPricing(currentPricing);
@@ -141,7 +164,63 @@ export default function AdminDashboardPage() {
       setSession(active);
     }
     loadAdminData();
+
+    // Modo App móvil: en pantallas < 1024px abrir directamente en Cotizaciones Pendientes o Proyectos
+    if (typeof window !== 'undefined') {
+      if (window.innerWidth < 1024) {
+        const currentList = getLocalProjects();
+        const hasPending = currentList.some(
+          (p) => !p.paymentValidated && p.projectStatus !== 'active' && p.projectStatus !== 'completed'
+        );
+        setActiveTab(hasPending ? 'quotes' : 'projects');
+      }
+
+      // Detectar si ya está abierta como App instalada (PWA standalone) y si es iPhone/iPad
+      const nav = window.navigator as Navigator & { standalone?: boolean };
+      const standalone =
+        window.matchMedia('(display-mode: standalone)').matches || Boolean(nav.standalone);
+      setIsStandaloneApp(standalone);
+      setIsIosDevice(/iphone|ipad|ipod/i.test(window.navigator.userAgent));
+
+      // Registrar Service Worker para permitir instalación PWA en Android Chrome e iOS Safari
+      if ('serviceWorker' in window.navigator) {
+        window.navigator.serviceWorker
+          .register(withBasePath('/sw.js'))
+          .catch(() => {
+            // Silencioso en entornos sin SW
+          });
+      }
+
+      const handleBeforeInstall = (e: Event) => {
+        e.preventDefault();
+        setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+      };
+      const handleAppInstalled = () => {
+        setIsStandaloneApp(true);
+        setDeferredInstallPrompt(null);
+      };
+      window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.addEventListener('appinstalled', handleAppInstalled);
+      return () => {
+        window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+        window.removeEventListener('appinstalled', handleAppInstalled);
+      };
+    }
   }, []);
+
+  const handleTriggerInstallApp = async () => {
+    if (deferredInstallPrompt) {
+      await deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice.outcome === 'accepted') {
+        setDeferredInstallPrompt(null);
+        setIsStandaloneApp(true);
+        setFeedbackMsg('✓ App gmDEI Admin instalada en tu dispositivo.');
+      }
+      return;
+    }
+    setShowInstallHelpModal(true);
+  };
 
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -855,49 +934,147 @@ export default function AdminDashboardPage() {
     );
   };
 
-  // Descargar Cotización PDF en la moneda del proyecto desde /admin
-  const handleDownloadQuotePdf = async () => {
-    if (!selectedProject) return;
+  // Seleccionar un proyecto o cotización y sincronizar estados auxiliares
+  const handleSelectProjectById = (projectId: string, switchToProjectsTab = false) => {
+    const nextProj = projects.find((p) => p.id === projectId);
+    setSelectedProjectId(projectId);
+    if (nextProj) {
+      setExpandedStageId(nextProj.currentStage || 1);
+      setAdminDiscountType(nextProj.discountType || 'none');
+      setAdminDiscountValue(nextProj.discountValue ? String(nextProj.discountValue) : '');
+      setAdminDiscountReason(nextProj.discountReason || '');
+    }
+    if (switchToProjectsTab) {
+      setActiveTab('projects');
+    }
+  };
+
+  // Descargar Cotización PDF de cualquier proyecto/cotización
+  const handleDownloadQuotePdfForProject = async (target: EditorialProject) => {
     const stagePricesMap: Record<number, number> = {};
-    selectedProject.stages.forEach((st) => {
+    target.stages.forEach((st) => {
       stagePricesMap[st.id] = st.customPrice;
     });
     const pdfBytes = await generateContractPdfBytes({
-      projectCode: selectedProject.code,
-      clientName: selectedProject.clientName,
-      clientEmail: selectedProject.clientEmail,
-      clientPhone: selectedProject.clientPhone,
-      bookTitle: selectedProject.bookTitle,
-      bookSize: selectedProject.bookSize,
-      entryCondition: selectedProject.entryCondition,
-      detectedPages: selectedProject.detectedPages,
-      detectedImages: selectedProject.detectedImages,
-      wantsImageEditing: selectedProject.wantsImageEditing,
-      imagesToAdd: selectedProject.imagesToAdd,
-      detectedTables: selectedProject.detectedTables,
-      tableSpecifications: selectedProject.tableSpecifications,
-      includeEbookFluidLayout: Boolean(selectedProject.includeEbookFluidLayout),
-      discountType: selectedProject.discountType || 'none',
-      discountValue: selectedProject.discountValue || 0,
-      discountReason: selectedProject.discountReason || '',
-      correctionChannel: selectedProject.correctionChannel,
-      currency: selectedProject.currency,
+      projectCode: target.code,
+      clientName: target.clientName,
+      clientEmail: target.clientEmail,
+      clientPhone: target.clientPhone,
+      bookTitle: target.bookTitle,
+      bookSize: target.bookSize,
+      entryCondition: target.entryCondition,
+      detectedPages: target.detectedPages,
+      detectedImages: target.detectedImages,
+      wantsImageEditing: target.wantsImageEditing,
+      imagesToAdd: target.imagesToAdd,
+      detectedTables: target.detectedTables,
+      tableSpecifications: target.tableSpecifications,
+      includeEbookFluidLayout: Boolean(target.includeEbookFluidLayout),
+      discountType: target.discountType || 'none',
+      discountValue: target.discountValue || 0,
+      discountReason: target.discountReason || '',
+      correctionChannel: target.correctionChannel,
+      currency: target.currency,
       pricing,
       stagePrices: stagePricesMap,
-      signatureDataUrl: selectedProject.signatureDataUrl || undefined,
+      signatureDataUrl: target.signatureDataUrl || undefined,
     });
     const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Cotizacion_${selectedProject.code}_${selectedProject.currency}.pdf`;
+    a.download = `Cotizacion_${target.code}_${target.currency}.pdf`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
     setFeedbackMsg(
-      `✓ Cotización PDF generada en ${selectedProject.currency} (Cotizacion_${selectedProject.code}_${selectedProject.currency}.pdf).`
+      `✓ Cotización PDF generada en ${target.currency} (Cotizacion_${target.code}_${target.currency}.pdf).`
     );
+  };
+
+  // Descargar Cotización PDF en la moneda del proyecto seleccionado desde /admin
+  const handleDownloadQuotePdf = async () => {
+    if (!selectedProject) return;
+    await handleDownloadQuotePdfForProject(selectedProject);
+  };
+
+  // Aprobar ingreso del 50 % desde el Panel de Cotizaciones Pendientes -> Convierte a PROYECTO ACTIVO
+  const handleApprovePaymentAndActivateQuote = async (target: EditorialProject) => {
+    setErrorMsg('');
+    const nowIso = new Date().toISOString();
+    const updated: EditorialProject = {
+      ...target,
+      depositPaid: true,
+      paymentValidated: true,
+      paymentValidatedAt: nowIso,
+      paymentRejectionReason: '',
+      paymentRejectedAt: '',
+      projectStatus: 'active',
+      currentStage: Math.max(target.currentStage, 4),
+      stages: target.stages.map((st) => {
+        if (st.id <= 3) {
+          return {
+            ...st,
+            status: 'approved' as StageStatus,
+            approvedAt: st.approvedAt || nowIso,
+            approvedBy:
+              st.id === 3
+                ? 'Validación de Ingreso 50 % (Panel Cotizaciones)'
+                : st.approvedBy || 'Confirmación de Cotización gmDEI',
+          };
+        }
+        if (st.id === 4 && st.status === 'locked') {
+          return { ...st, status: 'in_progress' as StageStatus };
+        }
+        return st;
+      }),
+    };
+
+    try {
+      await saveOrUpdateProject(updated, [
+        createAuditLogEntry({
+          stageNumber: 3,
+          actorRole: 'admin',
+          actorName: session?.fullName || 'Admin gmDEI',
+          eventType: 'payment_validated',
+          notes: `Ingreso del 50 % (${formatMoney(
+            target.deposit50,
+            target.currency
+          )}) confirmado desde el Panel de Cotizaciones Pendientes. Cotización promovida a PROYECTO ACTIVO (Etapa 4 desbloqueada).`,
+          evidenceUrl: target.paymentProofUrl || '',
+        }),
+      ]);
+      const refreshed = getLocalProjects();
+      setProjects(refreshed);
+      setSelectedProjectId(updated.id);
+      setExpandedStageId(4);
+      setActiveTab('projects');
+      setFeedbackMsg(
+        `✓ ¡50 % confirmado! "${target.bookTitle}" ahora es un PROYECTO ACTIVO en producción (Etapa 4 desbloqueada).`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'No se pudo activar el proyecto desde la cotización.'
+      );
+    }
+  };
+
+  // Eliminar una cotización o proyecto directamente desde cualquier tarjeta
+  const handleDeleteProjectDirect = async (target: EditorialProject) => {
+    if (
+      !window.confirm(
+        `¿Seguro que deseas eliminar "${target.bookTitle}" (${target.code})? Esta acción no se puede deshacer.`
+      )
+    ) {
+      return;
+    }
+    const remaining = await deleteProjectById(target.id);
+    setProjects(remaining);
+    if (selectedProjectId === target.id) {
+      setSelectedProjectId(remaining[0]?.id || '');
+    }
+    setFeedbackMsg(`✓ "${target.bookTitle}" (${target.code}) eliminado correctamente.`);
   };
 
   // Descargar Bitácora Final Consolidada en PDF
@@ -1098,85 +1275,187 @@ export default function AdminDashboardPage() {
     { key: 'extra_printed_sample_cost', label: 'Muestra física extra', highlight: true },
   ];
 
+  const pendingQuotes = projects.filter(
+    (p) => !p.paymentValidated && p.projectStatus !== 'active' && p.projectStatus !== 'completed'
+  );
+  const activeProjects = projects.filter(
+    (p) => p.paymentValidated || p.projectStatus === 'active' || p.projectStatus === 'completed'
+  );
+
+  const showMeta = activeTab === 'all' || activeTab === 'meta';
+  const showQuotes = activeTab === 'all' || activeTab === 'quotes';
+  const showProjects = activeTab === 'all' || activeTab === 'projects';
+  const showTariffs = activeTab === 'all' || activeTab === 'tariffs';
+  const showCalendar = activeTab === 'all' || activeTab === 'calendar';
+
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F4EE] text-[#193847]">
-      {/* Header Admin */}
-      <header className="sticky top-0 z-40 border-b border-[#DCE4E4] bg-[#07517A] text-white">
-        <div className="mx-auto flex h-20 max-w-7xl items-center justify-between px-6 lg:px-10">
-          <div className="flex items-center gap-4">
-            <Link href="/">
+      {/* Header Admin (compacto y 100% responsivo estilo App en iPhone/Android) */}
+      <header className="sticky top-0 z-40 border-b border-[#DCE4E4] bg-[#07517A] text-white shadow-xs">
+        <div className="mx-auto flex min-h-[64px] max-w-7xl items-center justify-between gap-2 px-3 py-2 sm:h-20 sm:px-6 lg:px-10">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-4">
+            <Link href="/" className="shrink-0">
               <img
                 src={withBasePath('/assets/gmdei.png')}
                 alt="gmDEI"
-                className="h-10 w-auto rounded bg-[#F7F4EE] px-2 py-1"
+                className="h-9 w-auto rounded bg-[#F7F4EE] px-1.5 py-1 sm:h-10 sm:px-2"
               />
             </Link>
-            <div>
-              <span className="block text-[11px] font-bold uppercase tracking-widest text-[#FFC0AE]">
-                PANEL ADMINISTRATIVO GMDEI · GESTIÓN POR ETAPAS Y BITÁCORA
+            <div className="min-w-0">
+              <span className="block truncate text-[10px] font-bold uppercase tracking-widest text-[#FFC0AE] sm:text-[11px]">
+                GMDEI ADMIN · APP EDITORIAL
               </span>
-              <span className="font-editorial text-lg font-bold text-white">
-                Producción Secuencial (Etapas 1–11) y Tarifario
+              <span className="font-editorial block truncate text-sm font-bold text-white sm:text-lg">
+                Cotizaciones, Producción y Meta
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+            {!isStandaloneApp && (
+              <button
+                type="button"
+                onClick={handleTriggerInstallApp}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#E93416] px-2.5 py-2 text-xs font-extrabold text-white shadow-xs hover:bg-[#c82a10] sm:px-3"
+                title="Instalar en iPhone o Android"
+              >
+                <Smartphone className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="hidden xs:inline sm:inline">Instalar App</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={loadAdminData}
-              className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+              className="inline-flex min-h-[40px] items-center gap-1 rounded-lg bg-white/10 px-2.5 py-2 text-xs font-bold text-white hover:bg-white/20 sm:px-3"
+              aria-label="Actualizar datos"
             >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Actualizar
+              <RefreshCw className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              <span className="hidden md:inline">Actualizar</span>
             </button>
             <Link
               href="/audiolibros"
-              className="rounded-lg bg-[#E93416] px-3 py-2 text-xs font-bold text-white hover:bg-[#c82a10]"
+              className="hidden rounded-lg bg-white/15 px-3 py-2 text-xs font-bold text-white hover:bg-white/25 md:inline-flex"
             >
               Audiolibros
             </Link>
             <Link
               href="/mi-proyecto"
-              className="rounded-lg bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20"
+              className="hidden rounded-lg bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20 sm:inline-flex"
             >
               Vista Cliente
             </Link>
             <button
               type="button"
               onClick={handleAdminLogout}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/15 px-3 py-2 text-xs font-bold text-white hover:bg-[#E93416]"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-white/15 px-2.5 py-2 text-xs font-bold text-white hover:bg-[#E93416] sm:px-3"
+              aria-label="Cerrar sesión"
             >
-              <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> Salir
+              <LogOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Salir</span>
             </button>
           </div>
         </div>
+
+        {/* Barra de pestañas de escritorio (en móvil se usa la barra inferior fija estilo App nativa) */}
+        <nav
+          aria-label="Secciones del panel administrativo"
+          className="hidden border-t border-white/15 bg-[#064366] lg:block"
+        >
+          <div className="mx-auto flex max-w-7xl items-center gap-2 px-10 py-2">
+            {(
+              [
+                { id: 'all', label: 'Vista Completa', icon: LayoutGrid },
+                {
+                  id: 'quotes',
+                  label: 'Cotizaciones Pendientes',
+                  icon: ReceiptText,
+                  badge: pendingQuotes.length,
+                  badgeTone: 'amber',
+                },
+                {
+                  id: 'projects',
+                  label: 'Proyectos Activos (1–11)',
+                  icon: FolderKanban,
+                  badge: activeProjects.length,
+                  badgeTone: 'emerald',
+                },
+                { id: 'meta', label: 'Reloj de Meta', icon: Gauge },
+                { id: 'calendar', label: 'Calendario RD', icon: CalendarDays },
+                { id: 'tariffs', label: 'Tarifario y Canales', icon: Settings },
+              ] as Array<{
+                id: AdminTab;
+                label: string;
+                icon: React.ComponentType<{ className?: string }>;
+                badge?: number;
+                badgeTone?: 'amber' | 'emerald';
+              }>
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`inline-flex min-h-[40px] items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                    active
+                      ? 'bg-white text-[#07517A] shadow-xs'
+                      : 'text-white/85 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-4 w-4" aria-hidden="true" />
+                  <span>{item.label}</span>
+                  {typeof item.badge === 'number' && (
+                    <span
+                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-extrabold ${
+                        item.badgeTone === 'amber'
+                          ? 'bg-[#E93416] text-white'
+                          : 'bg-[#28765A] text-white'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </nav>
       </header>
 
-      <main className="mx-auto w-full max-w-7xl flex-1 space-y-8 px-6 py-8 lg:px-10">
+      <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3.5 py-5 pb-28 sm:space-y-8 sm:px-6 sm:py-8 lg:px-10 lg:pb-12">
         {/* Alertas rápidas del tablero */}
         {(pendingHumanReviewCount > 0 || pendingPaymentCount > 0) && (
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {pendingHumanReviewCount > 0 && (
-              <div className="flex items-center gap-3 rounded-2xl border-2 border-purple-300 bg-purple-50 p-4 text-xs text-purple-950">
+              <button
+                type="button"
+                onClick={() => setActiveTab('quotes')}
+                className="flex w-full items-center gap-3 rounded-2xl border-2 border-purple-300 bg-purple-50 p-4 text-left text-xs text-purple-950 hover:bg-purple-100/70"
+              >
                 <AlertTriangle className="h-5 w-5 shrink-0 text-purple-700" aria-hidden="true" />
                 <div>
                   <strong className="text-sm">
-                    {pendingHumanReviewCount} proyecto(s) en Análisis Humano (Discrepancia Etapa 1/2)
+                    {pendingHumanReviewCount} cotización(es) en Análisis Humano (Etapa 1/2)
                   </strong>
-                  <p>Selecciónalos abajo para comparar lo detectado vs declarado y aprobar Etapa 2.</p>
+                  <p>Toca aquí para revisarlas en Cotizaciones Pendientes y aprobar Etapa 2.</p>
                 </div>
-              </div>
+              </button>
             )}
             {pendingPaymentCount > 0 && (
-              <div className="flex items-center gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+              <button
+                type="button"
+                onClick={() => setActiveTab('quotes')}
+                className="flex w-full items-center gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-left text-xs text-amber-950 hover:bg-amber-100/70"
+              >
                 <Clock className="h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
                 <div>
                   <strong className="text-sm">
-                    {pendingPaymentCount} comprobante(s) del 50 % esperando validación (Etapa 3)
+                    {pendingPaymentCount} comprobante(s) del 50 % esperando validación
                   </strong>
-                  <p>Valida la transferencia en Etapa 3 para desbloquear el portal de producción.</p>
+                  <p>Toca aquí para ver la foto de la transferencia y activar el proyecto.</p>
                 </div>
-              </div>
+              </button>
             )}
           </div>
         )}
@@ -1185,36 +1464,38 @@ export default function AdminDashboardPage() {
           <div
             role="status"
             aria-live="polite"
-            className="rounded-xl border border-[#28765A] bg-[#E8F2ED] p-4 text-sm font-bold text-[#1E634B]"
+            className="flex items-start justify-between gap-3 rounded-xl border border-[#28765A] bg-[#E8F2ED] p-4 text-sm font-bold text-[#1E634B]"
           >
-            {feedbackMsg}
+            <span>{feedbackMsg}</span>
+            <button
+              type="button"
+              onClick={() => setFeedbackMsg('')}
+              aria-label="Cerrar aviso"
+              className="shrink-0 rounded-lg p-1 text-[#1E634B] hover:bg-[#28765A]/15"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
         )}
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-xl border border-[#E93416] bg-[#FFF5F2] p-4 text-sm font-bold text-[#C82A10]"
+            className="flex items-start justify-between gap-3 rounded-xl border border-[#E93416] bg-[#FFF5F2] p-4 text-sm font-bold text-[#C82A10]"
           >
-            {errorMsg}
+            <span>{errorMsg}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMsg('')}
+              aria-label="Cerrar alerta"
+              className="shrink-0 rounded-lg p-1 text-[#C82A10] hover:bg-[#E93416]/15"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
           </div>
         )}
 
-        {/* RELOJ DE META FINANCIERA Y PRECIO/HORA INTERNO (EXCLUSIVO ADMIN · OCULTO EN WEB PÚBLICA) */}
-        <AdminGoalClockGauge
-          projects={projects}
-          pricing={pricing}
-          goalSettings={goalSettings}
-          onSaveGoalSettings={async (next) => {
-            await saveAdminPrivateGoalSettings(next);
-            setGoalSettings(next);
-          }}
-        />
-
-        {/* ==============================================================
-            SECCIÓN PRINCIPAL: GESTIÓN DE PROYECTO POR ETAPAS (1 A 11)
-           ============================================================== */}
         {projects.some((p) => p.id.startsWith('proj-demo-')) && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E93416]/35 bg-[#FFF5F2] px-5 py-3.5 text-xs">
+          <div className="flex flex-col gap-3 rounded-2xl border border-[#E93416]/35 bg-[#FFF5F2] px-4 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <span className="font-bold text-[#A23A1F]">
               Tienes proyectos de ejemplo cargados (Camila Mendoza / Roberto Salvatierra). Puedes
               eliminarlos para dejar tu panel y Reloj de Meta 100 % limpios con tus clientes reales.
@@ -1222,7 +1503,7 @@ export default function AdminDashboardPage() {
             <button
               type="button"
               onClick={handleDeleteAllDemoProjects}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#E93416] px-4 py-2 text-xs font-bold text-white hover:bg-[#c82a10]"
+              className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#E93416] px-4 py-2 text-xs font-bold text-white hover:bg-[#c82a10] sm:w-auto"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Eliminar proyectos de ejemplo
@@ -1230,135 +1511,175 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {!selectedProject && (
-          <section className="rounded-2xl border border-[#DCE4E4] bg-white p-8 text-center shadow-xs space-y-4">
+        {/* FORMULARIO GLOBAL RÁPIDO PARA REGISTRAR COTIZACIÓN (disponible desde cualquier pestaña) */}
+        {showQuickQuoteForm && (
+          <form
+            onSubmit={handleCreateQuickQuote}
+            className="rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-4 sm:p-5 space-y-4 shadow-sm"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-editorial text-lg font-bold text-[#07517A]">
+                  Registrar Cotización Pendiente
+                </h3>
+                <p className="text-xs text-[#526C7A]">
+                  Quedará en <strong>Cotizaciones Pendientes</strong> hasta que confirmes el ingreso
+                  del 50 % para convertirla en Proyecto Activo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowQuickQuoteForm(false)}
+                className="min-h-[36px] rounded-lg px-2.5 text-xs font-bold text-[#E93416] hover:bg-white"
+              >
+                Cerrar
+              </button>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <input
+                type="text"
+                required
+                value={quickClientName}
+                onChange={(e) => setQuickClientName(e.target.value)}
+                placeholder="Nombre del cliente *"
+                className="min-h-[44px] rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm font-bold"
+              />
+              <input
+                type="text"
+                required
+                value={quickBookTitle}
+                onChange={(e) => setQuickBookTitle(e.target.value)}
+                placeholder="Título del libro *"
+                className="min-h-[44px] rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm font-bold"
+              />
+              <input
+                type="email"
+                value={quickClientEmail}
+                onChange={(e) => setQuickClientEmail(e.target.value)}
+                placeholder="Email del cliente (para /mi-proyecto)"
+                className="min-h-[44px] rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm"
+              />
+              <input
+                type="tel"
+                value={quickClientPhone}
+                onChange={(e) => setQuickClientPhone(e.target.value)}
+                placeholder="Teléfono / WhatsApp (ej. 1809...)"
+                className="min-h-[44px] rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm"
+              />
+              <div className="flex gap-2">
+                <select
+                  value={quickCurrency}
+                  onChange={(e) => setQuickCurrency(e.target.value as CurrencyCode)}
+                  className="min-h-[44px] rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-sm font-bold text-[#07517A]"
+                >
+                  {SUPPORTED_CURRENCIES.map((c) => (
+                    <option key={c.code} value={c.code}>
+                      {c.code}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={quickTotalCost}
+                  onChange={(e) => setQuickTotalCost(e.target.value)}
+                  placeholder={`Total (${quickCurrency})`}
+                  className="min-h-[44px] flex-1 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  value={quickPages}
+                  onChange={(e) => setQuickPages(Math.max(1, Number(e.target.value)))}
+                  placeholder="Págs"
+                  className="min-h-[44px] w-24 rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-sm font-bold"
+                />
+                <button
+                  type="submit"
+                  className="min-h-[44px] flex-1 rounded-xl bg-[#07517A] px-4 py-2 text-sm font-bold text-white hover:bg-[#07517A]/90"
+                >
+                  Guardar
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* RELOJ DE META FINANCIERA Y PRECIO/HORA INTERNO (EXCLUSIVO ADMIN · OCULTO EN WEB PÚBLICA) */}
+        {showMeta && (
+          <AdminGoalClockGauge
+            projects={projects}
+            pricing={pricing}
+            goalSettings={goalSettings}
+            onSaveGoalSettings={async (next) => {
+              await saveAdminPrivateGoalSettings(next);
+              setGoalSettings(next);
+            }}
+          />
+        )}
+
+        {/* PANEL DEDICADO DE COTIZACIONES PENDIENTES (ANTES DEL INGRESO DEL 50 %) */}
+        {showQuotes && (
+          <AdminPendingQuotesPanel
+            pendingQuotes={pendingQuotes}
+            pricing={pricing}
+            displayCurrency={goalSettings.goalCurrency || pricing.default_currency || 'DOP'}
+            onSelectQuoteForDetail={(id) => handleSelectProjectById(id, true)}
+            onApprovePaymentAndActivate={handleApprovePaymentAndActivateQuote}
+            onDownloadQuotePdf={handleDownloadQuotePdfForProject}
+            onDeleteQuote={handleDeleteProjectDirect}
+            onOpenNewQuoteForm={() => setShowQuickQuoteForm(true)}
+          />
+        )}
+
+        {/* ==============================================================
+            SECCIÓN PRINCIPAL: PROYECTOS ACTIVOS Y GESTIÓN POR ETAPAS (1 A 11)
+           ============================================================== */}
+        {showProjects && !selectedProject && (
+          <section className="rounded-2xl border border-[#DCE4E4] bg-white p-6 text-center shadow-xs sm:p-8 space-y-4">
             <h2 className="font-editorial text-2xl font-bold text-[#07517A]">
-              Tu panel está limpio · Sin proyectos activos aún
+              Sin proyectos activos en producción todavía
             </h2>
             <p className="mx-auto max-w-lg text-sm text-[#526C7A]">
-              Cada cotización PDF que emitas en el cotizador aparecerá aquí automáticamente, o
-              puedes registrar ahora mismo una cotización manualmente.
+              Cuando confirmes el ingreso del <strong>50 %</strong> en una cotización pendiente, el
+              proyecto aparecerá aquí automáticamente listo para trabajar las Etapas 4 a 11.
             </p>
-            <div className="flex flex-wrap justify-center gap-3">
+            <div className="flex flex-col justify-center gap-3 sm:flex-row">
               <button
                 type="button"
                 onClick={() => setShowQuickQuoteForm(true)}
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#07517A]/90"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#07517A]/90"
               >
                 <PlusCircle className="h-4 w-4" aria-hidden="true" />
-                + Registrar Primera Cotización / Cliente
+                + Registrar Nueva Cotización
               </button>
               <Link
                 href="/#cotizador"
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl border border-[#07517A] bg-white px-5 py-2.5 text-sm font-bold text-[#07517A]"
+                className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-[#07517A] bg-white px-5 py-2.5 text-sm font-bold text-[#07517A]"
               >
                 Ir al Cotizador Público →
               </Link>
             </div>
-
-            {showQuickQuoteForm && (
-              <form
-                onSubmit={handleCreateQuickQuote}
-                className="mx-auto mt-6 max-w-3xl rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-5 text-left space-y-4"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="font-editorial text-lg font-bold text-[#07517A]">
-                    Registrar Cotización Emitida a Cliente
-                  </h3>
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickQuoteForm(false)}
-                    className="text-xs font-bold text-[#E93416] hover:underline"
-                  >
-                    Cerrar
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <input
-                    type="text"
-                    required
-                    value={quickClientName}
-                    onChange={(e) => setQuickClientName(e.target.value)}
-                    placeholder="Nombre del cliente *"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={quickBookTitle}
-                    onChange={(e) => setQuickBookTitle(e.target.value)}
-                    placeholder="Título del libro *"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
-                  />
-                  <input
-                    type="email"
-                    value={quickClientEmail}
-                    onChange={(e) => setQuickClientEmail(e.target.value)}
-                    placeholder="Email del cliente"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="tel"
-                    value={quickClientPhone}
-                    onChange={(e) => setQuickClientPhone(e.target.value)}
-                    placeholder="Teléfono / WhatsApp"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
-                  />
-                  <div className="flex gap-2">
-                    <select
-                      value={quickCurrency}
-                      onChange={(e) => setQuickCurrency(e.target.value as CurrencyCode)}
-                      className="rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold text-[#07517A]"
-                    >
-                      {SUPPORTED_CURRENCIES.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={quickTotalCost}
-                      onChange={(e) => setQuickTotalCost(e.target.value)}
-                      placeholder={`Total (${quickCurrency})`}
-                      className="flex-1 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-xs font-bold"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      value={quickPages}
-                      onChange={(e) => setQuickPages(Math.max(1, Number(e.target.value)))}
-                      placeholder="Páginas"
-                      className="w-24 rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold"
-                    />
-                    <button
-                      type="submit"
-                      className="flex-1 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white"
-                    >
-                      Guardar
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
           </section>
         )}
 
-        {selectedProject && (
-          <section className="rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-8 space-y-6">
+        {showProjects && selectedProject && (
+          <section className="rounded-2xl border border-[#DCE4E4] bg-white p-4 shadow-xs sm:p-6 lg:p-8 space-y-6">
             {/* Selector de proyecto + Resumen y botón Bitácora PDF */}
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#DCE4E4] pb-5">
-              <div>
+            <div className="flex flex-col gap-4 border-b border-[#DCE4E4] pb-5 lg:flex-row lg:items-center lg:justify-between">
+              <div className="min-w-0">
                 <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-widest text-[#E93416]">
-                  <Users className="h-4 w-4" aria-hidden="true" /> CONTROL SECUENCIAL POR ETAPAS (1 A 11)
+                  <Users className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {selectedProject.paymentValidated || selectedProject.projectStatus === 'active' || selectedProject.projectStatus === 'completed'
+                    ? 'PROYECTO ACTIVO · CONTROL SECUENCIAL (ETAPAS 1 A 11)'
+                    : 'DETALLE DE COTIZACIÓN PENDIENTE (SIN 50 % CONFIRMADO)'}
                 </span>
                 <h1 className="font-editorial mt-1 text-2xl font-bold text-[#07517A] sm:text-3xl">
                   {selectedProject.bookTitle}
                 </h1>
-                <p className="mt-1 text-xs text-[#526C7A]">
+                <p className="mt-1 text-xs leading-relaxed text-[#526C7A]">
                   Código: <strong>{selectedProject.code}</strong> · Autor:{' '}
                   <strong>{selectedProject.clientName}</strong> ({selectedProject.clientEmail}) ·
                   Canal único:{' '}
@@ -1378,47 +1699,48 @@ export default function AdminDashboardPage() {
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
+              <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-2.5">
                 <label htmlFor="selectProject" className="sr-only">
-                  Seleccionar proyecto
+                  Seleccionar proyecto o cotización
                 </label>
                 <select
                   id="selectProject"
                   value={selectedProject.id}
-                  onChange={(e) => {
-                    const nextProj = projects.find((p) => p.id === e.target.value);
-                    setSelectedProjectId(e.target.value);
-                    if (nextProj) {
-                      setExpandedStageId(nextProj.currentStage || 1);
-                      setAdminDiscountType(nextProj.discountType || 'none');
-                      setAdminDiscountValue(
-                        nextProj.discountValue ? String(nextProj.discountValue) : ''
-                      );
-                      setAdminDiscountReason(nextProj.discountReason || '');
-                    }
-                  }}
-                  className="rounded-xl border border-[#07517A] bg-[#F7F4EE] px-3.5 py-2.5 text-xs font-bold text-[#07517A]"
+                  onChange={(e) => handleSelectProjectById(e.target.value)}
+                  className="min-h-[44px] w-full rounded-xl border border-[#07517A] bg-[#F7F4EE] px-3.5 py-2.5 text-xs font-bold text-[#07517A] sm:w-auto sm:max-w-[320px]"
                 >
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.code} [{p.currency}] — {p.bookTitle}{' '}
-                      {p.projectStatus === 'quoted'
-                        ? '[📄 COTIZACIÓN EMITIDA]'
-                        : p.projectStatus === 'pending_human_review'
-                        ? '[⚠ DISCREPANCIA]'
-                        : p.projectStatus === 'pending_payment_validation' && !p.paymentValidated
-                        ? '[💳 VALIDAR 50%]'
-                        : p.projectStatus === 'completed'
-                        ? '[✓ FINALIZADO]'
-                        : `[⚙ EN CURSO · ETAPA ${p.currentStage}]`}
-                    </option>
-                  ))}
+                  {activeProjects.length > 0 && (
+                    <optgroup label={`Proyectos Activos / Finalizados (${activeProjects.length})`}>
+                      {activeProjects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.code} [{p.currency}] — {p.bookTitle}{' '}
+                          {p.projectStatus === 'completed'
+                            ? '[✓ FINALIZADO]'
+                            : `[⚙ ETAPA ${p.currentStage}]`}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {pendingQuotes.length > 0 && (
+                    <optgroup label={`Cotizaciones Pendientes (${pendingQuotes.length})`}>
+                      {pendingQuotes.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.code} [{p.currency}] — {p.bookTitle}{' '}
+                          {p.projectStatus === 'pending_human_review'
+                            ? '[⚠ DISCREPANCIA]'
+                            : p.projectStatus === 'pending_payment_validation'
+                            ? '[💳 VALIDAR 50%]'
+                            : '[📄 PENDIENTE 50%]'}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
 
                 <button
                   type="button"
                   onClick={() => setShowQuickQuoteForm((v) => !v)}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#28765A] bg-[#E8F2ED] px-3 py-2 text-xs font-bold text-[#1E634B] hover:bg-[#28765A] hover:text-white"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#28765A] bg-[#E8F2ED] px-3 py-2 text-xs font-bold text-[#1E634B] hover:bg-[#28765A] hover:text-white"
                 >
                   <PlusCircle className="h-4 w-4" aria-hidden="true" />
                   + Registrar Cotización
@@ -1437,7 +1759,7 @@ export default function AdminDashboardPage() {
                       projectStatus: e.target.value as ProjectOverallStatus,
                     }))
                   }
-                  className="rounded-xl border border-[#DCE4E4] bg-white px-3 py-2.5 text-xs font-bold text-[#07517A]"
+                  className="min-h-[44px] w-full rounded-xl border border-[#DCE4E4] bg-white px-3 py-2.5 text-xs font-bold text-[#07517A] sm:w-auto"
                 >
                   <option value="quoted">Estado: Cotización emitida</option>
                   <option value="pending_human_review">Estado: Análisis humano</option>
@@ -1454,7 +1776,7 @@ export default function AdminDashboardPage() {
                   id="projectCurrencySelect"
                   value={selectedProject.currency}
                   onChange={(e) => handleChangeProjectCurrency(e.target.value as CurrencyCode)}
-                  className="rounded-xl border border-[#E93416] bg-[#FFF5F2] px-3 py-2.5 text-xs font-bold text-[#E93416]"
+                  className="min-h-[44px] w-full rounded-xl border border-[#E93416] bg-[#FFF5F2] px-3 py-2.5 text-xs font-bold text-[#E93416] sm:w-auto"
                 >
                   {SUPPORTED_CURRENCIES.map((cur) => (
                     <option key={cur.code} value={cur.code}>
@@ -1463,135 +1785,41 @@ export default function AdminDashboardPage() {
                   ))}
                 </select>
 
-                <button
-                  type="button"
-                  onClick={handleDownloadQuotePdf}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#07517A] bg-white px-3.5 py-2 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
-                >
-                  <FileText className="h-4 w-4" aria-hidden="true" />
-                  Cotización PDF ({selectedProject.currency})
-                </button>
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDownloadQuotePdf}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#07517A] bg-white px-3.5 py-2 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
+                  >
+                    <FileText className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    PDF ({selectedProject.currency})
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleDownloadFinalLogbookPdf}
-                  disabled={isGeneratingLogbook}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90 disabled:opacity-50"
-                >
-                  <Download className="h-4 w-4" aria-hidden="true" />
-                  {isGeneratingLogbook
-                    ? 'Generando PDF...'
-                    : stage11Approved
-                    ? 'Descargar Bitácora Final (PDF)'
-                    : 'Exportar Bitácora Parcial (PDF)'}
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadFinalLogbookPdf}
+                    disabled={isGeneratingLogbook}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-[#07517A] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90 disabled:opacity-50"
+                  >
+                    <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    {isGeneratingLogbook
+                      ? 'Generando...'
+                      : stage11Approved
+                      ? 'Bitácora Final'
+                      : 'Bitácora PDF'}
+                  </button>
+                </div>
 
                 <button
                   type="button"
                   onClick={handleDeleteSelectedProject}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E93416] bg-white px-3 py-2 text-xs font-bold text-[#C82A10] hover:bg-[#E93416] hover:text-white"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-[#E93416] bg-white px-3 py-2 text-xs font-bold text-[#C82A10] hover:bg-[#E93416] hover:text-white"
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                   Eliminar
                 </button>
               </div>
             </div>
-
-            {/* FORMULARIO RÁPIDO PARA REGISTRAR UNA COTIZACIÓN EMITIDA (ej. de ayer) */}
-            {showQuickQuoteForm && (
-              <form
-                onSubmit={handleCreateQuickQuote}
-                className="rounded-2xl border-2 border-[#07517A] bg-[#F0F6FA] p-5 space-y-4"
-              >
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h3 className="font-editorial text-lg font-bold text-[#07517A]">
-                      Registrar Cotización Emitida a Cliente
-                    </h3>
-                    <p className="text-xs text-[#526C7A]">
-                      Guarda aquí cualquier cotización emitida (desde ahora las nuevas cotizaciones
-                      del cotizador público también se guardan automáticamente).
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowQuickQuoteForm(false)}
-                    className="text-xs font-bold text-[#E93416] hover:underline"
-                  >
-                    Cerrar
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <input
-                    type="text"
-                    required
-                    value={quickClientName}
-                    onChange={(e) => setQuickClientName(e.target.value)}
-                    placeholder="Nombre del cliente *"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
-                  />
-                  <input
-                    type="text"
-                    required
-                    value={quickBookTitle}
-                    onChange={(e) => setQuickBookTitle(e.target.value)}
-                    placeholder="Título del libro *"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold"
-                  />
-                  <input
-                    type="email"
-                    value={quickClientEmail}
-                    onChange={(e) => setQuickClientEmail(e.target.value)}
-                    placeholder="Email del cliente (para /mi-proyecto)"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="tel"
-                    value={quickClientPhone}
-                    onChange={(e) => setQuickClientPhone(e.target.value)}
-                    placeholder="Teléfono / WhatsApp"
-                    className="rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
-                  />
-                  <div className="flex gap-2">
-                    <select
-                      value={quickCurrency}
-                      onChange={(e) => setQuickCurrency(e.target.value as CurrencyCode)}
-                      className="rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold text-[#07517A]"
-                    >
-                      {SUPPORTED_CURRENCIES.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.code}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      type="number"
-                      step="0.01"
-                      value={quickTotalCost}
-                      onChange={(e) => setQuickTotalCost(e.target.value)}
-                      placeholder={`Total (${quickCurrency})`}
-                      className="flex-1 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-xs font-bold"
-                    />
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min={1}
-                      value={quickPages}
-                      onChange={(e) => setQuickPages(Math.max(1, Number(e.target.value)))}
-                      placeholder="Páginas"
-                      className="w-24 rounded-lg border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold"
-                    />
-                    <button
-                      type="submit"
-                      className="flex-1 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90"
-                    >
-                      Guardar Cotización
-                    </button>
-                  </div>
-                </div>
-              </form>
-            )}
 
             {/* SEGUIMIENTO DE HORAS DE TRABAJO (CUENTA REGRESIVA + PARADA Y NOTIFICACIÓN CADA 1 HORA) */}
             <AdminWorkHoursTracker
@@ -2386,10 +2614,11 @@ export default function AdminDashboardPage() {
         )}
 
         {/* SECCIÓN 2: EDITOR DE TARIFARIO GLOBAL MULTIMONEDA Y CANALES OFICIALES */}
-        <details
-          open
-          className="editorial-disclosure rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-8"
-        >
+        {showTariffs && (
+          <details
+            open
+            className="editorial-disclosure rounded-2xl border border-[#DCE4E4] bg-white p-4 shadow-xs sm:p-6 lg:p-8"
+          >
           <summary className="text-lg font-bold text-[#07517A]">
             <span className="inline-flex items-center gap-2">
               <Settings className="h-4 w-4 text-[#E93416]" aria-hidden="true" />
@@ -2656,7 +2885,7 @@ export default function AdminDashboardPage() {
             <div className="flex justify-end">
               <button
                 type="submit"
-                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#07517A] px-6 py-3 text-sm font-bold text-white hover:bg-[#07517A]/90"
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[#07517A] px-6 py-3 text-sm font-bold text-white hover:bg-[#07517A]/90 sm:w-auto"
               >
                 <Save className="h-4 w-4" aria-hidden="true" /> Guardar Tarifario Global (
                 {tarifarioCurrency}) y Tasas
@@ -2664,16 +2893,187 @@ export default function AdminDashboardPage() {
             </div>
           </form>
         </details>
+        )}
 
         {/* CALENDARIO DE DISPONIBILIDAD SANTO DOMINGO (RD) PARA EL ADMINISTRADOR */}
-        <AvailabilityCalendarDR
-          activeProjectsWindows={getActiveProjectsCalendarWindows()}
-          dailyCapacityHours={pricing.daily_available_hours ?? 8}
-          saturdayHours={pricing.saturday_available_hours ?? 0}
-          estimatedDeliveryDateKey={selectedProject?.estimatedDeliveryDate}
-          budgetedHours={selectedProject?.budgetedHours}
-        />
+        {showCalendar && (
+          <AvailabilityCalendarDR
+            activeProjectsWindows={getActiveProjectsCalendarWindows()}
+            dailyCapacityHours={pricing.daily_available_hours ?? 8}
+            saturdayHours={pricing.saturday_available_hours ?? 0}
+            estimatedDeliveryDateKey={selectedProject?.estimatedDeliveryDate}
+            budgetedHours={selectedProject?.budgetedHours}
+          />
+        )}
       </main>
+
+      {/* BARRA DE NAVEGACIÓN INFERIOR FIJA ESTILO APP NATIVA (iPhone / Android) */}
+      <nav
+        aria-label="Navegación móvil de la App gmDEI Admin"
+        className="fixed inset-x-0 bottom-0 z-50 border-t border-[#DCE4E4] bg-white/95 backdrop-blur-md shadow-[0_-4px_20px_rgba(7,81,122,0.10)] lg:hidden"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      >
+        <div className="grid grid-cols-5">
+          {(
+            [
+              {
+                id: 'quotes',
+                label: 'Cotiz.',
+                icon: ReceiptText,
+                badge: pendingQuotes.length,
+              },
+              {
+                id: 'projects',
+                label: 'Proyectos',
+                icon: FolderKanban,
+                badge: activeProjects.length,
+              },
+              { id: 'meta', label: 'Meta', icon: Gauge },
+              { id: 'calendar', label: 'Agenda', icon: CalendarDays },
+              { id: 'tariffs', label: 'Tarifas', icon: Settings },
+            ] as Array<{
+              id: AdminTab;
+              label: string;
+              icon: React.ComponentType<{ className?: string }>;
+              badge?: number;
+            }>
+          ).map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`relative flex min-h-[60px] flex-col items-center justify-center gap-0.5 px-1 py-2 text-[11px] font-bold transition ${
+                  active ? 'text-[#E93416]' : 'text-[#526C7A]'
+                }`}
+              >
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-0 h-1 w-10 rounded-b-full bg-[#E93416]"
+                  />
+                )}
+                <div className="relative">
+                  <Icon className="h-5 w-5" aria-hidden="true" />
+                  {typeof item.badge === 'number' && item.badge > 0 && (
+                    <span
+                      className={`absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full px-1 font-mono text-[9px] font-extrabold text-white ${
+                        item.id === 'quotes' ? 'bg-[#E93416]' : 'bg-[#07517A]'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </div>
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* MODAL DE INSTRUCCIONES PARA INSTALAR LA APP EN IPHONE (SAFARI) Y ANDROID (CHROME) */}
+      {showInstallHelpModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="installAppModalTitle"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-3 sm:items-center sm:p-6"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#DCE4E4] bg-white p-5 shadow-xl sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFF5F2] px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider text-[#E93416]">
+                  <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                  App Web Instalable (PWA)
+                </span>
+                <h2
+                  id="installAppModalTitle"
+                  className="font-editorial mt-1.5 text-2xl font-bold text-[#07517A]"
+                >
+                  Instalar gmDEI Admin en tu celular
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInstallHelpModal(false)}
+                aria-label="Cerrar instrucciones"
+                className="min-h-[40px] min-w-[40px] rounded-xl bg-[#F7F4EE] p-2 text-[#193847]"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="text-xs leading-relaxed text-[#526C7A]">
+              Al instalarla quedará con el ícono de <strong>gmDEI</strong> en tu pantalla de inicio
+              y abrirá a pantalla completa igual que una app nativa, sin barras del navegador.
+            </p>
+
+            <div className="space-y-3">
+              <div
+                className={`rounded-xl border p-3.5 text-xs ${
+                  isIosDevice
+                    ? 'border-[#E93416] bg-[#FFF5F2]'
+                    : 'border-[#DCE4E4] bg-[#FBFCFD]'
+                }`}
+              >
+                <strong className="block text-sm text-[#07517A]">
+                  En iPhone / iPad (Safari):
+                </strong>
+                <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[#193847]">
+                  <li>
+                    Abre este enlace en <strong>Safari</strong>.
+                  </li>
+                  <li>
+                    Toca el botón <strong>Compartir</strong> (cuadrado con flecha hacia arriba ↑ en
+                    la barra inferior).
+                  </li>
+                  <li>
+                    Baja y toca <strong>“Agregar a inicio”</strong> (Add to Home Screen) y luego{' '}
+                    <strong>Agregar</strong>.
+                  </li>
+                </ol>
+              </div>
+
+              <div
+                className={`rounded-xl border p-3.5 text-xs ${
+                  !isIosDevice
+                    ? 'border-[#07517A] bg-[#F0F6FA]'
+                    : 'border-[#DCE4E4] bg-[#FBFCFD]'
+                }`}
+              >
+                <strong className="block text-sm text-[#07517A]">En Android (Chrome):</strong>
+                <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[#193847]">
+                  <li>
+                    Abre este enlace en <strong>Google Chrome</strong>.
+                  </li>
+                  <li>
+                    Toca el menú <strong>⋮</strong> (arriba a la derecha).
+                  </li>
+                  <li>
+                    Selecciona <strong>“Instalar aplicación”</strong> o{' '}
+                    <strong>“Agregar a pantalla principal”</strong>.
+                  </li>
+                </ol>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowInstallHelpModal(false)}
+              className="min-h-[48px] w-full rounded-xl bg-[#07517A] py-3 text-sm font-bold text-white hover:bg-[#07517A]/90"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
