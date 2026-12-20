@@ -3,23 +3,49 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EditorialProject, WorkHourSession } from '@/lib/editorial-data';
 import {
+  Activity,
   AlertTriangle,
   Bell,
   BellRing,
   Clock,
+  Laptop,
   Pause,
   Play,
+  ShieldAlert,
   Square,
   Timer,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 
 const ONE_HOUR_SECONDS = 3600;
-const ACTIVE_TIMER_STORAGE_KEY = 'gmdei_admin_active_work_timer_v1';
+const IDLE_CUTOFF_SECONDS = 60; // 1 minuto sin teclado ni mouse -> desactiva y exige confirmación manual
+const LOCAL_AGENT_URL = 'http://127.0.0.1:47891/status';
+const ACTIVE_TIMER_STORAGE_KEY = 'gmdei_admin_active_work_timer_v2';
 
 interface StoredActiveTimer {
   projectId: string;
-  startedAtMs: number;
+  armed: boolean;
+  autoTrackAdobeOffice: boolean;
 }
+
+interface DesktopAgentStatus {
+  ok: boolean;
+  activeExe: string;
+  activeApp: string | null;
+  windowTitle: string;
+  isMinimized: boolean;
+  isTargetAppFocused: boolean;
+  idleSeconds: number;
+  isIdleOver60s: boolean;
+}
+
+type TrackerState =
+  | 'stopped' // Apagado manualmente
+  | 'running' // Contando activamente
+  | 'paused_minimized' // Pausado temporalmente (ventana minimizada o fuera de Adobe/Office) -> se reactiva solo al volver
+  | 'locked_idle_60s' // Desactivado por 1 minuto sin teclado ni mouse -> SOLO continúa si el admin lo indica
+  | 'locked_hourly_alert'; // Detenido automáticamente al cumplir 1 hora -> SOLO continúa si el admin lo indica
 
 function formatHMS(totalSeconds: number): string {
   const negative = totalSeconds < 0;
@@ -33,17 +59,15 @@ function formatHMS(totalSeconds: number): string {
   )}:${String(secs).padStart(2, '0')}`;
 }
 
-/**
- * Emite una campanada suave usando Web Audio API (sin archivos externos) cuando se completa 1 hora.
- */
-function playHourlyChime() {
+function playAlertChime(urgent = false) {
   try {
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
     const ctx = new AudioCtx();
-    [523.25, 659.25, 783.99].forEach((freq, i) => {
+    const notes = urgent ? [659.25, 523.25, 659.25] : [523.25, 659.25, 783.99];
+    notes.forEach((freq, i) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
@@ -57,7 +81,21 @@ function playHourlyChime() {
       osc.stop(ctx.currentTime + i * 0.16 + 0.48);
     });
   } catch {
-    // Fallback silencioso si el navegador bloquea autoplay
+    // Fallback silencioso
+  }
+}
+
+function sendBrowserNotification(title: string, body: string) {
+  if (
+    typeof window !== 'undefined' &&
+    'Notification' in window &&
+    Notification.permission === 'granted'
+  ) {
+    try {
+      new Notification(title, { body });
+    } catch {
+      // Fallback visual en pantalla
+    }
   }
 }
 
@@ -68,53 +106,74 @@ interface AdminWorkHoursTrackerProps {
 }
 
 /**
- * Control de Horas de Trabajo para /admin:
- * - Activar al iniciar y parar al finalizar.
- * - Cuenta regresiva en tiempo real contra las horas presupuestadas del proyecto.
- * - Se detiene automáticamente cada 1 hora (60 min) y envía notificación nativa del navegador,
- *   campanada sonora y alerta visual en pantalla para mantener al administrador pendiente.
+ * Control Inteligente de Horas de Trabajo para /admin:
+ * 1) Trackea automáticamente cuando Adobe (InDesign, Photoshop, Illustrator, Acrobat...)
+ *    o Microsoft Office (Word, Excel, PowerPoint...) están activos mediante el agente local Windows.
+ * 2) Se pausa al minimizar o cambiar de app y se reactiva automáticamente al volver al trabajo.
+ * 3) Se desactiva tras 1 minuto (60s) sin usar teclado ni mouse, y SOLO continúa cuando el
+ *    administrador hace clic explícitamente en "Confirmar y Continuar".
+ * 4) Se detiene cada 1 hora (60 min) enviando notificación y campanada sobre la cuenta regresiva.
  */
 export default function AdminWorkHoursTracker({
   project,
   onUpdateBudgetedHours,
   onRecordWorkSession,
 }: AdminWorkHoursTrackerProps) {
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [sessionStartMs, setSessionStartMs] = useState<number | null>(null);
-  const [sessionElapsedSec, setSessionElapsedSec] = useState<number>(0);
-  const [sessionNote, setSessionNote] = useState<string>('');
-  const [hourlyAlertMsg, setHourlyAlertMsg] = useState<string>('');
-  const [notifPermission, setNotifPermission] = useState<string>('default');
-  const autoStopHandledRef = useRef<boolean>(false);
+  const [trackerState, setTrackerState] = useState<TrackerState>('stopped');
+  const [autoTrackAdobeOffice, setAutoTrackAdobeOffice] = useState<boolean>(true);
+  const [agentConnected, setAgentConnected] = useState<boolean>(false);
+  const [agentStatus, setAgentStatus] = useState<DesktopAgentStatus | null>(null);
 
-  // Sincronizar estado de permisos de notificación y temporizador persistido
+  const [sessionElapsedSec, setSessionElapsedSec] = useState<number>(0);
+  const [sessionStartedAtIso, setSessionStartedAtIso] = useState<string>('');
+  const [sessionNote, setSessionNote] = useState<string>('');
+  const [alertBanner, setAlertBanner] = useState<{
+    type: 'hourly' | 'idle';
+    message: string;
+  } | null>(null);
+  const [notifPermission, setNotifPermission] = useState<string>('default');
+
+  // Refs para precisión sin cierres obsoletos dentro del intervalo de 1 segundo
+  const trackerStateRef = useRef<TrackerState>('stopped');
+  const elapsedRef = useRef<number>(0);
+  const sessionStartRef = useRef<string>('');
+  const lastBrowserActivityMsRef = useRef<number>(0);
+  const lastAppLabelRef = useRef<string>('');
+  const savingLockRef = useRef<boolean>(false);
+
+  trackerStateRef.current = trackerState;
+  elapsedRef.current = sessionElapsedSec;
+  sessionStartRef.current = sessionStartedAtIso;
+
+  // Reiniciar estado visual al cambiar de proyecto
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if ('Notification' in window) {
+    setTrackerState('stopped');
+    setSessionElapsedSec(0);
+    setSessionStartedAtIso('');
+    setAlertBanner(null);
+    lastBrowserActivityMsRef.current = Date.now();
+    if (typeof window !== 'undefined' && 'Notification' in window) {
       setNotifPermission(Notification.permission);
     }
-    const raw = localStorage.getItem(ACTIVE_TIMER_STORAGE_KEY);
-    if (raw) {
-      try {
-        const parsed = JSON.parse(raw) as StoredActiveTimer;
-        if (parsed.projectId === project.id && parsed.startedAtMs > 0) {
-          setSessionStartMs(parsed.startedAtMs);
-          setIsRunning(true);
-          autoStopHandledRef.current = false;
-        } else {
-          setIsRunning(false);
-          setSessionStartMs(null);
-          setSessionElapsedSec(0);
-        }
-      } catch {
-        setIsRunning(false);
-      }
-    } else {
-      setIsRunning(false);
-      setSessionStartMs(null);
-      setSessionElapsedSec(0);
-    }
   }, [project.id]);
+
+  // Escuchar teclado/mouse en el navegador (respaldo cuando el agente local no está activo)
+  useEffect(() => {
+    lastBrowserActivityMsRef.current = Date.now();
+    const markActive = () => {
+      lastBrowserActivityMsRef.current = Date.now();
+    };
+    window.addEventListener('mousemove', markActive, { passive: true });
+    window.addEventListener('keydown', markActive, { passive: true });
+    window.addEventListener('mousedown', markActive, { passive: true });
+    window.addEventListener('touchstart', markActive, { passive: true });
+    return () => {
+      window.removeEventListener('mousemove', markActive);
+      window.removeEventListener('keydown', markActive);
+      window.removeEventListener('mousedown', markActive);
+      window.removeEventListener('touchstart', markActive);
+    };
+  }, []);
 
   const requestNotificationPermission = async () => {
     if (typeof window === 'undefined' || !('Notification' in window)) return;
@@ -122,112 +181,220 @@ export default function AdminWorkHoursTracker({
       const res = await Notification.requestPermission();
       setNotifPermission(res);
     } catch {
-      // Ignorar si el navegador lo rechaza
+      // Ignorar
     }
   };
 
-  const stopAndPersistSession = async (autoPausedAtHour: boolean, customDurationSec?: number) => {
-    if (!sessionStartMs) return;
-    const endedAtMs = Date.now();
-    const durationSec = Math.max(
-      1,
-      customDurationSec ?? Math.floor((endedAtMs - sessionStartMs) / 1000)
-    );
+  const commitSessionIfAny = async (
+    reason: 'manual' | 'hourly' | 'idle',
+    durationOverrideSec?: number
+  ) => {
+    if (savingLockRef.current) return;
+    const secToSave = durationOverrideSec ?? elapsedRef.current;
+    if (secToSave < 2) {
+      setSessionElapsedSec(0);
+      setSessionStartedAtIso('');
+      return;
+    }
 
-    setIsRunning(false);
-    setSessionStartMs(null);
-    setSessionElapsedSec(0);
-    localStorage.removeItem(ACTIVE_TIMER_STORAGE_KEY);
+    savingLockRef.current = true;
+    try {
+      const nowIso = new Date().toISOString();
+      const started = sessionStartRef.current || new Date(Date.now() - secToSave * 1000).toISOString();
+      const appTag = lastAppLabelRef.current ? ` [${lastAppLabelRef.current}]` : '';
+      const defaultNote =
+        reason === 'hourly'
+          ? `Bloque de 1 hora completado (auto-pausa horaria)${appTag}`
+          : reason === 'idle'
+          ? `Sesión detenida automáticamente tras 1 min de inactividad${appTag}`
+          : `Sesión registrada manualmente${appTag}`;
 
-    const newSession: WorkHourSession = {
-      id: `ws-${Date.now()}`,
-      startedAt: new Date(sessionStartMs).toISOString(),
-      endedAt: new Date(endedAtMs).toISOString(),
-      durationSeconds: durationSec,
-      autoPausedAtHour,
-      note:
-        sessionNote.trim() ||
-        (autoPausedAtHour
-          ? 'Bloque de 1 hora completado (pausa automática con notificación)'
-          : 'Sesión de trabajo registrada manualmente'),
-    };
-    setSessionNote('');
-    await onRecordWorkSession(newSession);
+      const newSession: WorkHourSession = {
+        id: `ws-${Date.now()}`,
+        startedAt: started,
+        endedAt: nowIso,
+        durationSeconds: secToSave,
+        autoPausedAtHour: reason === 'hourly',
+        note: sessionNote.trim() || defaultNote,
+      };
 
-    if (autoPausedAtHour) {
-      const remainingAfter = Math.max(
-        0,
-        project.budgetedHours * 3600 - (project.workedSeconds + durationSec)
-      );
-      const alertText = `⏰ Se completó 1 hora de trabajo en "${project.bookTitle}". El cronómetro se detuvo automáticamente. Cuenta regresiva restante: ${formatHMS(
-        remainingAfter
-      )} de ${project.budgetedHours}h presupuestadas.`;
-      setHourlyAlertMsg(alertText);
-      playHourlyChime();
-
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-        try {
-          new Notification('gmDEI · 1 hora de trabajo completada', {
-            body: `Proyecto "${project.bookTitle}" pausado automáticamente. Restan ${formatHMS(
-              remainingAfter
-            )} presupuestadas.`,
-          });
-        } catch {
-          // Fallback visual ya mostrado
-        }
-      }
+      setSessionElapsedSec(0);
+      setSessionStartedAtIso('');
+      setSessionNote('');
+      await onRecordWorkSession(newSession);
+    } finally {
+      savingLockRef.current = false;
     }
   };
 
-  // Reloj en vivo + parada automática exacta al cumplir 1 hora (3600 s)
+  // Bucle maestro cada 1 segundo: consulta agente Windows (Adobe/Office + idle global) y aplica las 4 reglas
   useEffect(() => {
-    if (!isRunning || !sessionStartMs) return;
-    const tick = () => {
-      const elapsed = Math.floor((Date.now() - sessionStartMs) / 1000);
-      if (elapsed >= ONE_HOUR_SECONDS) {
-        if (!autoStopHandledRef.current) {
-          autoStopHandledRef.current = true;
-          stopAndPersistSession(true, ONE_HOUR_SECONDS);
+    let cancelled = false;
+
+    const tick = async () => {
+      // 1. Consultar agente local de Windows (127.0.0.1:47891/status) si está activo
+      let desktop: DesktopAgentStatus | null = null;
+      try {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 700);
+        const res = await fetch(LOCAL_AGENT_URL, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeout);
+        if (res.ok) {
+          desktop = (await res.json()) as DesktopAgentStatus;
         }
-      } else {
-        setSessionElapsedSec(elapsed);
+      } catch {
+        desktop = null;
+      }
+
+      if (cancelled) return;
+
+      const connected = Boolean(desktop && desktop.ok);
+      setAgentConnected(connected);
+      setAgentStatus(desktop);
+      if (desktop?.activeApp) {
+        lastAppLabelRef.current = desktop.activeApp;
+      }
+
+      const state = trackerStateRef.current;
+
+      // Si está bloqueado por inactividad (60s) o por pausa horaria (60 min),
+      // NUNCA se reactiva solo: espera confirmación explícita del administrador.
+      if (state === 'locked_idle_60s' || state === 'locked_hourly_alert') {
+        return;
+      }
+
+      // Determinar inactividad (global Windows si hay agente; del navegador como respaldo)
+      const idleSec = connected
+        ? desktop!.idleSeconds
+        : Math.floor((Date.now() - lastBrowserActivityMsRef.current) / 1000);
+      const isIdleOver60 = idleSec >= IDLE_CUTOFF_SECONDS;
+
+      // Determinar si el usuario está trabajando en una ventana activa (no minimizada)
+      const isWindowMinimizedOrAway = connected
+        ? !desktop!.isTargetAppFocused || desktop!.isMinimized
+        : document.visibilityState === 'hidden';
+
+      // A) MODO AUTO-TRACKING CON AGENTE WINDOWS (Adobe & Office)
+      if (autoTrackAdobeOffice && connected) {
+        // Si está detenido manualmente pero el modo auto-tracking está activado y el usuario entra a Adobe/Office activo (y sin inactividad), se activa automáticamente
+        if (state === 'stopped' && desktop!.isTargetAppFocused && !isIdleOver60) {
+          setSessionStartedAtIso(new Date().toISOString());
+          setTrackerState('running');
+          return;
+        }
+      }
+
+      // Si está apagado manualmente (y no se auto-activó), no hacer nada
+      if (state === 'stopped') return;
+
+      // B) REGLA DE INACTIVIDAD DE 1 MINUTO (60s sin teclado ni mouse)
+      // Desactiva el contador, guarda lo trabajado y BLOQUEA hasta que el administrador confirme continuar
+      if (isIdleOver60 && (state === 'running' || state === 'paused_minimized')) {
+        setTrackerState('locked_idle_60s');
+        const msg =
+          '⏸ Contador desactivado por 1 minuto sin uso de teclado ni mouse. Por precisión de horas presupuestadas, solo continuará cuando presiones "Confirmar y Continuar".';
+        setAlertBanner({ type: 'idle', message: msg });
+        playAlertChime(true);
+        sendBrowserNotification('gmDEI · Contador detenido por inactividad (1 min)', msg);
+        await commitSessionIfAny('idle');
+        return;
+      }
+
+      // C) REGLA DE VENTANA MINIMIZADA / CAMBIO DE APP
+      // Se pausa al minimizar o salir de Adobe/Office, y se reactiva automáticamente al volver
+      if (isWindowMinimizedOrAway) {
+        if (state === 'running') {
+          setTrackerState('paused_minimized');
+        }
+        return;
+      } else if (state === 'paused_minimized') {
+        // Volvió a Adobe / Office (o restauró la ventana) antes de cumplir 1 min inactivo -> reactivar automáticamente
+        setTrackerState('running');
+      }
+
+      // D) CONTAR +1 SEGUNDO Y VERIFICAR LÍMITE DE 1 HORA (3600s)
+      if (trackerStateRef.current === 'running' || state === 'running' || state === 'paused_minimized') {
+        const nextElapsed = elapsedRef.current + 1;
+        if (nextElapsed >= ONE_HOUR_SECONDS) {
+          setTrackerState('locked_hourly_alert');
+          const remainingAfter = Math.max(
+            0,
+            Math.round((project.budgetedHours || 16) * 3600) -
+              ((project.workedSeconds || 0) + ONE_HOUR_SECONDS)
+          );
+          const msg = `⏰ Se completó 1 hora de trabajo en "${project.bookTitle}". El cronómetro se detuvo automáticamente. Cuenta regresiva restante: ${formatHMS(
+            remainingAfter
+          )} de ${project.budgetedHours}h presupuestadas.`;
+          setAlertBanner({ type: 'hourly', message: msg });
+          playAlertChime(false);
+          sendBrowserNotification('gmDEI · 1 hora completada (Cuenta regresiva)', msg);
+          await commitSessionIfAny('hourly', ONE_HOUR_SECONDS);
+        } else {
+          setSessionElapsedSec(nextElapsed);
+        }
       }
     };
-    tick();
-    const interval = window.setInterval(tick, 1000);
-    return () => window.clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning, sessionStartMs, project.id, project.workedSeconds, project.budgetedHours]);
 
-  const handleStartTimer = async () => {
-    setHourlyAlertMsg('');
-    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+    const interval = window.setInterval(tick, 1000);
+    tick();
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoTrackAdobeOffice, project.id, project.budgetedHours, project.workedSeconds, project.bookTitle]);
+
+  const handleStartOrConfirmContinue = () => {
+    setAlertBanner(null);
+    lastBrowserActivityMsRef.current = Date.now();
+    if (
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      Notification.permission === 'default'
+    ) {
       requestNotificationPermission();
     }
-    const nowMs = Date.now();
-    autoStopHandledRef.current = false;
-    setSessionStartMs(nowMs);
-    setSessionElapsedSec(0);
-    setIsRunning(true);
+    if (!sessionStartedAtIso) {
+      setSessionStartedAtIso(new Date().toISOString());
+    }
+    setTrackerState('running');
     localStorage.setItem(
       ACTIVE_TIMER_STORAGE_KEY,
-      JSON.stringify({ projectId: project.id, startedAtMs: nowMs } satisfies StoredActiveTimer)
+      JSON.stringify({
+        projectId: project.id,
+        armed: true,
+        autoTrackAdobeOffice,
+      } satisfies StoredActiveTimer)
     );
+  };
+
+  const handleManualStop = async () => {
+    setTrackerState('stopped');
+    setAlertBanner(null);
+    localStorage.removeItem(ACTIVE_TIMER_STORAGE_KEY);
+    await commitSessionIfAny('manual');
   };
 
   const budgetedSeconds = Math.max(3600, Math.round((project.budgetedHours || 16) * 3600));
-  const totalWorkedSeconds = (project.workedSeconds || 0) + (isRunning ? sessionElapsedSec : 0);
+  const totalWorkedSeconds = (project.workedSeconds || 0) + sessionElapsedSec;
   const remainingSeconds = budgetedSeconds - totalWorkedSeconds;
   const progressPct = Math.min(100, Math.round((totalWorkedSeconds / budgetedSeconds) * 100));
   const nextAutoStopRemaining = Math.max(0, ONE_HOUR_SECONDS - sessionElapsedSec);
 
+  const isLockedAwaitingAdmin =
+    trackerState === 'locked_idle_60s' || trackerState === 'locked_hourly_alert';
+
   return (
     <div className="rounded-2xl border-2 border-[#07517A]/25 bg-[#F8FAFC] p-5 space-y-4">
+      {/* Cabecera */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DCE4E4] pb-3.5">
         <div>
           <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-[#E93416]">
             <Timer className="h-3.5 w-3.5" aria-hidden="true" />
-            SEGUIMIENTO DE HORAS DE TRABAJO · AUTO-PAUSA CADA 1 HORA
+            SEGUIMIENTO AUTOMÁTICO ADOBE & OFFICE · INACTIVIDAD 1 MIN · ALERTA 1 HORA
           </span>
           <h2 className="font-editorial mt-0.5 text-xl font-bold text-[#07517A]">
             Cuenta Regresiva de Horas Presupuestadas
@@ -257,27 +424,85 @@ export default function AdminWorkHoursTracker({
             }`}
           >
             <Bell className="h-3.5 w-3.5" aria-hidden="true" />
-            {notifPermission === 'granted' ? 'Notificaciones activas ✓' : 'Activar avisos'}
+            {notifPermission === 'granted' ? 'Avisos activos ✓' : 'Activar avisos'}
           </button>
         </div>
       </div>
 
-      {/* ALERTA DE PARADA AUTOMÁTICA AL CUMPLIR 1 HORA */}
-      {hourlyAlertMsg && (
+      {/* BARRA DE ESTADO DEL AGENTE LOCAL WINDOWS (ADOBE & MICROSOFT OFFICE) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DCE4E4] bg-white p-3.5 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-bold ${
+              agentConnected
+                ? 'bg-[#E8F2ED] text-[#1E634B]'
+                : 'bg-slate-100 text-slate-600'
+            }`}
+          >
+            {agentConnected ? (
+              <>
+                <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
+                Agente Windows Conectado (Adobe & Office)
+              </>
+            ) : (
+              <>
+                <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
+                Modo Navegador (Ejecuta iniciar-tracker-adobe-office.bat para Adobe/Office)
+              </>
+            )}
+          </span>
+
+          {agentConnected && agentStatus && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-[#F0F6FA] px-2.5 py-1 font-mono text-[11px] font-bold text-[#07517A]">
+              <Laptop className="h-3.5 w-3.5 text-[#E93416]" aria-hidden="true" />
+              {agentStatus.isTargetAppFocused
+                ? `Activo: ${agentStatus.activeApp}`
+                : agentStatus.isMinimized
+                ? 'Ventana minimizada (Pausado)'
+                : agentStatus.activeExe
+                ? `Otra app: ${agentStatus.activeExe}`
+                : 'Sin app Adobe/Office en foco'}
+              {' · '}Inactivo: {Math.floor(agentStatus.idleSeconds)}s / 60s
+            </span>
+          )}
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 font-bold text-[#07517A]">
+          <input
+            type="checkbox"
+            checked={autoTrackAdobeOffice}
+            onChange={(e) => setAutoTrackAdobeOffice(e.target.checked)}
+            className="h-4 w-4 accent-[#28765A]"
+          />
+          Auto-track Adobe y Office
+        </label>
+      </div>
+
+      {/* ALERTA DE BLOQUEO (INACTIVIDAD 1 MIN O PARADA AUTOMÁTICA CADA 1 HORA) */}
+      {alertBanner && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-[#E93416] bg-[#FFF5F2] p-4"
+          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 p-4 ${
+            alertBanner.type === 'idle'
+              ? 'border-amber-500 bg-amber-50 text-amber-950'
+              : 'border-[#E93416] bg-[#FFF5F2] text-[#A23A1F]'
+          }`}
         >
-          <div className="flex items-start gap-2.5 text-xs font-bold text-[#A23A1F] sm:text-sm">
-            <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-[#E93416]" aria-hidden="true" />
-            <span>{hourlyAlertMsg}</span>
+          <div className="flex items-start gap-2.5 text-xs font-bold sm:text-sm">
+            {alertBanner.type === 'idle' ? (
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+            ) : (
+              <BellRing className="mt-0.5 h-5 w-5 shrink-0 text-[#E93416]" aria-hidden="true" />
+            )}
+            <span>{alertBanner.message}</span>
           </div>
           <button
             type="button"
-            onClick={handleStartTimer}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#E93416] px-4 py-2 text-xs font-bold text-white hover:bg-[#c82a10]"
+            onClick={handleStartOrConfirmContinue}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#07517A]/90"
           >
-            <Play className="h-3.5 w-3.5" aria-hidden="true" /> Reanudar nueva hora →
+            <Play className="h-3.5 w-3.5" aria-hidden="true" />
+            Confirmar y Continuar Trabajo →
           </button>
         </div>
       )}
@@ -340,56 +565,73 @@ export default function AdminWorkHoursTracker({
 
         <div className="rounded-xl border border-[#DCE4E4] bg-white p-4">
           <span className="text-[10px] font-bold uppercase tracking-wider text-[#526C7A]">
-            Bloque Actual (Auto-pausa 1h)
+            Bloque Actual (Auto-pausa 1h / Inact. 1m)
           </span>
           <p className="mt-1 font-mono text-3xl font-bold tabular-nums text-[#E93416]">
-            {isRunning ? formatHMS(sessionElapsedSec) : '00:00:00'}
+            {formatHMS(sessionElapsedSec)}
           </p>
           <span className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#526C7A]">
             <Clock className="h-3.5 w-3.5 text-[#07517A]" aria-hidden="true" />
-            {isRunning
-              ? `Se detiene y avisa en ${formatHMS(nextAutoStopRemaining)}`
-              : 'Detenido · Presiona Iniciar para trabajar'}
+            {trackerState === 'running'
+              ? `Próximo aviso en ${formatHMS(nextAutoStopRemaining)}`
+              : trackerState === 'paused_minimized'
+              ? 'Pausado (ventana minimizada / fuera de Adobe-Office)'
+              : trackerState === 'locked_idle_60s'
+              ? 'Bloqueado por 1 min inactivo (requiere tu clic)'
+              : trackerState === 'locked_hourly_alert'
+              ? '1 hora cumplida (requiere tu clic)'
+              : 'Detenido'}
           </span>
         </div>
       </div>
 
-      {/* CONTROLES INICIAR / DETENER + NOTA DE SESIÓN */}
+      {/* CONTROLES PRINCIPALES */}
       <div className="flex flex-wrap items-center gap-3">
         <input
           type="text"
           value={sessionNote}
           onChange={(e) => setSessionNote(e.target.value)}
-          placeholder="Nota opcional de esta sesión (ej. Maquetación capítulos 1–4)..."
+          placeholder="Nota opcional de sesión (ej. Maquetación en InDesign págs. 1–60)..."
           className="min-w-[220px] flex-1 rounded-xl border border-[#767676] bg-white px-3.5 py-2.5 text-xs"
         />
 
-        {!isRunning ? (
+        {trackerState === 'stopped' || isLockedAwaitingAdmin ? (
           <button
             type="button"
-            onClick={handleStartTimer}
+            onClick={handleStartOrConfirmContinue}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#28765A] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#1e634b]"
           >
-            <Play className="h-4 w-4" aria-hidden="true" /> Iniciar Trabajo (Cuenta Regresiva)
+            <Play className="h-4 w-4" aria-hidden="true" />
+            {isLockedAwaitingAdmin
+              ? 'Confirmar y Continuar Trabajo'
+              : 'Iniciar Trabajo (Cuenta Regresiva)'}
           </button>
         ) : (
           <button
             type="button"
-            onClick={() => stopAndPersistSession(false)}
+            onClick={handleManualStop}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#E93416] px-5 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#c82a10]"
           >
             <Square className="h-4 w-4" aria-hidden="true" /> Parar y Guardar Horas
           </button>
         )}
 
-        {isRunning && (
+        {trackerState === 'running' && (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F2ED] px-3 py-1.5 text-[11px] font-bold text-[#1E634B]">
-            <Pause className="h-3 w-3" aria-hidden="true" /> Activo (se pausará al cumplir 60 min)
+            <Activity className="h-3.5 w-3.5 animate-pulse" aria-hidden="true" />
+            Contando activamente
+          </span>
+        )}
+
+        {trackerState === 'paused_minimized' && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1.5 text-[11px] font-bold text-amber-900">
+            <Pause className="h-3.5 w-3.5" aria-hidden="true" />
+            Pausado (vuelve a Adobe/Office para reactivar)
           </span>
         )}
       </div>
 
-      {/* Historial compacto de sesiones */}
+      {/* Historial de sesiones */}
       {project.workSessions.length > 0 && (
         <details className="editorial-disclosure rounded-xl border border-[#DCE4E4] bg-white p-3.5 text-xs">
           <summary className="font-bold text-[#07517A]">
