@@ -3,13 +3,18 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
+  CurrencyCode,
   DEFAULT_PRICING_SETTINGS,
   EDITORIAL_STAGES_11,
   EditorialProject,
   PricingSettings,
   STAGE_STATUS_META,
+  SUPPORTED_CURRENCIES,
   StageAuditLog,
   StageStatus,
+  convertUsdToCurrency,
+  formatMoney,
+  getExchangeRateForCurrency,
 } from '@/lib/editorial-data';
 import {
   AuthSessionUser,
@@ -25,7 +30,10 @@ import {
   setActiveSession,
   uploadEvidenceFile,
 } from '@/lib/supabase';
-import { generateProjectLogbookPdfBytes } from '@/lib/pdf-contract';
+import {
+  generateContractPdfBytes,
+  generateProjectLogbookPdfBytes,
+} from '@/lib/pdf-contract';
 import { withBasePath } from '@/lib/audiobooks-config';
 import {
   AlertTriangle,
@@ -178,9 +186,13 @@ export default function AdminDashboardPage() {
           actorRole: 'admin',
           actorName: session?.fullName || 'Admin gmDEI',
           eventType: 'human_review_approved',
-          notes: `Discrepancia analizada por el equipo humano. Cotización fijada en USD ${selectedProject.totalCost.toFixed(
-            2
-          )} (50 %: USD ${selectedProject.deposit50.toFixed(2)}). Paso a Etapa 3 habilitado.`,
+          notes: `Discrepancia analizada por el equipo humano. Cotización fijada en ${formatMoney(
+            selectedProject.totalCost,
+            selectedProject.currency
+          )} (50 %: ${formatMoney(
+            selectedProject.deposit50,
+            selectedProject.currency
+          )}). Paso a Etapa 3 habilitado.`,
         }),
       ]
     );
@@ -229,8 +241,9 @@ export default function AdminDashboardPage() {
           actorRole: 'admin',
           actorName: session?.fullName || 'Admin gmDEI',
           eventType: 'payment_validated',
-          notes: `Transferencia estricta del 50 % (USD ${selectedProject.deposit50.toFixed(
-            2
+          notes: `Transferencia estricta del 50 % (${formatMoney(
+            selectedProject.deposit50,
+            selectedProject.currency
           )}) validada. Portal de producción (Etapa 4) desbloqueado.`,
           evidenceUrl: selectedProject.paymentProofUrl || '',
         }),
@@ -529,6 +542,11 @@ export default function AdminDashboardPage() {
 
   const handleCreateAdminAddendum = async () => {
     if (!selectedProject) return;
+    const extraCost = convertUsdToCurrency(
+      pricing.extra_round_cost,
+      selectedProject.currency,
+      pricing.exchange_rates
+    );
     await updateSelectedProject((p) => ({
       ...p,
       addendums: [
@@ -538,20 +556,95 @@ export default function AdminDashboardPage() {
           stageId: p.currentStage,
           stageTitle: `Etapa ${p.currentStage}`,
           description: `Ronda extra autorizada desde Administración (+1 chance)`,
-          amount: pricing.extra_round_cost,
+          amount: extraCost,
           status: 'approved_paid',
           requestedAt: new Date().toISOString(),
           approvedAt: new Date().toISOString(),
         },
         ...p.addendums,
       ],
-      totalCost: Number((p.totalCost + pricing.extra_round_cost).toFixed(2)),
+      totalCost: Number((p.totalCost + extraCost).toFixed(2)),
       generalDiagramChancesLeft: p.generalDiagramChancesLeft + 1,
       stages: p.stages.map((st) =>
         st.id === p.currentStage ? { ...st, maxRounds: st.maxRounds + 1 } : st
       ),
     }));
     setFeedbackMsg('✓ Ronda extra acreditada directamente al proyecto.');
+  };
+
+  // Cambiar moneda de un proyecto existente (recalcula todos sus montos con la tasa configurada)
+  const handleChangeProjectCurrency = async (newCurrency: CurrencyCode) => {
+    if (!selectedProject || selectedProject.currency === newCurrency) return;
+    const oldRate = selectedProject.exchangeRate || getExchangeRateForCurrency(selectedProject.currency, pricing.exchange_rates);
+    const newRate = getExchangeRateForCurrency(newCurrency, pricing.exchange_rates);
+    const factor = newRate / (oldRate || 1);
+    const convertAmount = (val: number) => Number((val * factor).toFixed(2));
+
+    await updateSelectedProject((p) => ({
+      ...p,
+      currency: newCurrency,
+      exchangeRate: newRate,
+      totalCost: convertAmount(p.totalCost),
+      deposit50: convertAmount(p.deposit50),
+      paymentAmountReported:
+        typeof p.paymentAmountReported === 'number'
+          ? convertAmount(p.paymentAmountReported)
+          : p.paymentAmountReported,
+      stages: p.stages.map((st) => ({
+        ...st,
+        customPrice: convertAmount(st.customPrice),
+      })),
+      addendums: p.addendums.map((ad) => ({
+        ...ad,
+        amount: convertAmount(ad.amount),
+      })),
+    }));
+    setFeedbackMsg(
+      `✓ Moneda del proyecto cambiada a ${newCurrency} (Tasa: 1 USD = ${newRate.toFixed(
+        2
+      )} ${newCurrency}). Todos los montos fueron actualizados.`
+    );
+  };
+
+  // Descargar Cotización PDF en la moneda del proyecto desde /admin
+  const handleDownloadQuotePdf = async () => {
+    if (!selectedProject) return;
+    const stagePricesMap: Record<number, number> = {};
+    selectedProject.stages.forEach((st) => {
+      stagePricesMap[st.id] = st.customPrice;
+    });
+    const pdfBytes = await generateContractPdfBytes({
+      projectCode: selectedProject.code,
+      clientName: selectedProject.clientName,
+      clientEmail: selectedProject.clientEmail,
+      clientPhone: selectedProject.clientPhone,
+      bookTitle: selectedProject.bookTitle,
+      bookSize: selectedProject.bookSize,
+      entryCondition: selectedProject.entryCondition,
+      detectedPages: selectedProject.detectedPages,
+      detectedImages: selectedProject.detectedImages,
+      wantsImageEditing: selectedProject.wantsImageEditing,
+      imagesToAdd: selectedProject.imagesToAdd,
+      detectedTables: selectedProject.detectedTables,
+      tableSpecifications: selectedProject.tableSpecifications,
+      correctionChannel: selectedProject.correctionChannel,
+      currency: selectedProject.currency,
+      pricing,
+      stagePrices: stagePricesMap,
+      signatureDataUrl: selectedProject.signatureDataUrl || undefined,
+    });
+    const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Cotizacion_${selectedProject.code}_${selectedProject.currency}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setFeedbackMsg(
+      `✓ Cotización PDF generada en ${selectedProject.currency} (Cotizacion_${selectedProject.code}_${selectedProject.currency}.pdf).`
+    );
   };
 
   // Descargar Bitácora Final Consolidada en PDF
@@ -812,8 +905,11 @@ export default function AdminDashboardPage() {
                   <strong className="uppercase text-[#07517A]">
                     {selectedProject.correctionChannel}
                   </strong>{' '}
-                  · Total: <strong>USD {selectedProject.totalCost.toFixed(2)}</strong> (50 %: USD{' '}
-                  {selectedProject.deposit50.toFixed(2)})
+                  · Total:{' '}
+                  <strong>
+                    {formatMoney(selectedProject.totalCost, selectedProject.currency)}
+                  </strong>{' '}
+                  (50 %: {formatMoney(selectedProject.deposit50, selectedProject.currency)})
                 </p>
               </div>
 
@@ -833,7 +929,7 @@ export default function AdminDashboardPage() {
                 >
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.code} — {p.bookTitle}{' '}
+                      {p.code} [{p.currency}] — {p.bookTitle}{' '}
                       {p.projectStatus === 'pending_human_review'
                         ? '[⚠ DISCREPANCIA]'
                         : p.projectStatus === 'pending_payment_validation' && !p.paymentValidated
@@ -844,6 +940,32 @@ export default function AdminDashboardPage() {
                     </option>
                   ))}
                 </select>
+
+                {/* Selector de moneda del proyecto */}
+                <label htmlFor="projectCurrencySelect" className="sr-only">
+                  Moneda del proyecto
+                </label>
+                <select
+                  id="projectCurrencySelect"
+                  value={selectedProject.currency}
+                  onChange={(e) => handleChangeProjectCurrency(e.target.value as CurrencyCode)}
+                  className="rounded-xl border border-[#E93416] bg-[#FFF5F2] px-3 py-2.5 text-xs font-bold text-[#E93416]"
+                >
+                  {SUPPORTED_CURRENCIES.map((cur) => (
+                    <option key={cur.code} value={cur.code}>
+                      Moneda: {cur.code} ({cur.symbol})
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadQuotePdf}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#07517A] bg-white px-3.5 py-2 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
+                >
+                  <FileText className="h-4 w-4" aria-hidden="true" />
+                  Cotización PDF ({selectedProject.currency})
+                </button>
 
                 <button
                   type="button"
@@ -1021,8 +1143,8 @@ export default function AdminDashboardPage() {
                         </span>
                         <div className="min-w-0">
                           <span className="block font-mono text-[10px] font-bold uppercase tracking-wider text-[#E93416]">
-                            {stageDef.code} · Rondas {stState.roundsUsed}/{stState.maxRounds} · USD{' '}
-                            {stState.customPrice.toFixed(2)}
+                            {stageDef.code} · Rondas {stState.roundsUsed}/{stState.maxRounds} ·{' '}
+                            {formatMoney(stState.customPrice, selectedProject.currency)}
                           </span>
                           <span className="block truncate text-sm font-bold text-[#07517A]">
                             {stageDef.title}
@@ -1059,7 +1181,7 @@ export default function AdminDashboardPage() {
                               htmlFor={`price-st-${stageDef.id}`}
                               className="font-bold text-[#07517A]"
                             >
-                              Precio Etapa (USD):
+                              Precio Etapa ({selectedProject.currency}):
                             </label>
                             <input
                               id={`price-st-${stageDef.id}`}
@@ -1119,8 +1241,11 @@ export default function AdminDashboardPage() {
                                 <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-4 space-y-3">
                                   <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className="text-xs font-bold uppercase text-amber-900">
-                                      Validación de Transferencia Estricta 50 % (USD{' '}
-                                      {selectedProject.deposit50.toFixed(2)})
+                                      Validación de Transferencia Estricta 50 % (
+                                      {formatMoney(
+                                        selectedProject.deposit50,
+                                        selectedProject.currency
+                                      )})
                                     </span>
                                     <span
                                       className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
@@ -1153,12 +1278,17 @@ export default function AdminDashboardPage() {
                                           {selectedProject.paymentProofName || 'Comprobante bancario'}
                                         </p>
                                         <p className="text-[#526C7A]">
-                                          Reportado: USD{' '}
-                                          {(
+                                          Reportado:{' '}
+                                          {formatMoney(
                                             selectedProject.paymentAmountReported ??
-                                            selectedProject.deposit50
-                                          ).toFixed(2)}{' '}
-                                          (Exacto 50 %: USD {selectedProject.deposit50.toFixed(2)})
+                                              selectedProject.deposit50,
+                                            selectedProject.currency
+                                          )}{' '}
+                                          (Exacto 50 %:{' '}
+                                          {formatMoney(
+                                            selectedProject.deposit50,
+                                            selectedProject.currency
+                                          )})
                                         </p>
                                       </div>
                                     </div>
@@ -1471,8 +1601,15 @@ export default function AdminDashboardPage() {
                   onClick={handleCreateAdminAddendum}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#07517A] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#07517A]/90"
                 >
-                  <PlusCircle className="h-4 w-4" aria-hidden="true" /> Otorgar +1 Ronda Extra (USD{' '}
-                  {pricing.extra_round_cost})
+                  <PlusCircle className="h-4 w-4" aria-hidden="true" /> Otorgar +1 Ronda Extra (
+                  {formatMoney(
+                    convertUsdToCurrency(
+                      pricing.extra_round_cost,
+                      selectedProject.currency,
+                      pricing.exchange_rates
+                    ),
+                    selectedProject.currency
+                  )})
                 </button>
               </div>
 
@@ -1489,7 +1626,8 @@ export default function AdminDashboardPage() {
                     >
                       <div>
                         <span className="text-xs font-bold text-[#07517A]">
-                          {add.description} — <strong>USD {add.amount.toFixed(2)}</strong>
+                          {add.description} —{' '}
+                          <strong>{formatMoney(add.amount, selectedProject.currency)}</strong>
                         </span>
                         <span className="block text-[11px] text-[#526C7A]">
                           Solicitada: {new Date(add.requestedAt).toLocaleString('es-BO')}
@@ -1694,12 +1832,92 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
+            {/* CONFIGURACIÓN MULTIMONEDA Y TASAS DE CAMBIO (DOP, EUR, BOB, MXN, COP) */}
+            <div className="mt-6 rounded-2xl border border-[#07517A]/25 bg-[#F0F6FA] p-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-editorial text-lg font-bold text-[#07517A]">
+                    Configuración Multimoneda y Tasas de Cambio (Base = 1 USD)
+                  </h3>
+                  <p className="text-xs text-[#526C7A]">
+                    Ajusta la tasa de cambio del día (por ejemplo, cuántos{' '}
+                    <strong>DOP / Pesos Dominicanos</strong> equivalen a 1 USD) y elige la moneda
+                    predeterminada del cotizador público.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="defaultCurrencySelect"
+                    className="block text-[11px] font-bold uppercase text-[#07517A]"
+                  >
+                    Moneda predeterminada:
+                  </label>
+                  <select
+                    id="defaultCurrencySelect"
+                    value={pricing.default_currency}
+                    onChange={(e) =>
+                      setPricing({
+                        ...pricing,
+                        default_currency: e.target.value as CurrencyCode,
+                      })
+                    }
+                    className="mt-1 rounded-lg border border-[#07517A] bg-white px-3 py-1.5 text-xs font-bold text-[#07517A]"
+                  >
+                    {SUPPORTED_CURRENCIES.map((cur) => (
+                      <option key={cur.code} value={cur.code}>
+                        {cur.code} — {cur.name} ({cur.symbol})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                {SUPPORTED_CURRENCIES.filter((c) => c.code !== 'USD').map((cur) => (
+                  <div
+                    key={cur.code}
+                    className={`rounded-xl border p-3 ${
+                      cur.code === 'DOP'
+                        ? 'border-[#E93416] bg-[#FFF5F2]'
+                        : 'border-[#DCE4E4] bg-white'
+                    }`}
+                  >
+                    <label
+                      htmlFor={`rate-${cur.code}`}
+                      className="block text-[11px] font-bold text-[#07517A]"
+                    >
+                      1 USD en {cur.code} ({cur.symbol})
+                    </label>
+                    <input
+                      id={`rate-${cur.code}`}
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      value={pricing.exchange_rates[cur.code] ?? cur.defaultRatePerUsd}
+                      onChange={(e) =>
+                        setPricing({
+                          ...pricing,
+                          exchange_rates: {
+                            ...pricing.exchange_rates,
+                            [cur.code]: Math.max(0.01, Number(e.target.value)),
+                          },
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 font-mono text-sm font-bold text-[#07517A]"
+                    />
+                    <span className="mt-1 block text-[10px] text-[#526C7A]">{cur.name}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
             <div className="mt-5 flex justify-end">
               <button
                 type="submit"
                 className="inline-flex items-center gap-2 rounded-xl bg-[#07517A] px-6 py-3 text-sm font-bold text-white hover:bg-[#07517A]/90"
               >
-                <Save className="h-4 w-4" aria-hidden="true" /> Guardar Tarifario Global
+                <Save className="h-4 w-4" aria-hidden="true" /> Guardar Tarifario Global y Tasas
               </button>
             </div>
           </form>

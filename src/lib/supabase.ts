@@ -1,6 +1,8 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import {
   CorrectionChannel,
+  CurrencyCode,
+  DEFAULT_EXCHANGE_RATES,
   DEFAULT_PRICING_SETTINGS,
   EDITORIAL_STAGES_11,
   ENTRY_CONDITIONS_LADDER,
@@ -13,6 +15,9 @@ import {
   StageAuditEventType,
   StageAuditLog,
   StageStatus,
+  convertUsdToCurrency,
+  formatMoney,
+  getExchangeRateForCurrency,
 } from './editorial-data';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -117,6 +122,8 @@ export function buildInitialStagesState(
     specsMatch?: boolean;
     paymentValidated?: boolean;
     paymentSubmitted?: boolean;
+    currency?: CurrencyCode;
+    exchangeRate?: number;
   }
 ): ProjectStageState[] {
   const condObj =
@@ -126,6 +133,10 @@ export function buildInitialStagesState(
   const paymentValidated = options?.paymentValidated ?? false;
   const paymentSubmitted = options?.paymentSubmitted ?? false;
   const customPrices = options?.customPrices;
+  const rate =
+    typeof options?.exchangeRate === 'number' && options.exchangeRate > 0
+      ? options.exchangeRate
+      : getExchangeRateForCurrency(options?.currency || 'USD');
 
   return EDITORIAL_STAGES_11.map((st) => {
     const maxRounds =
@@ -194,7 +205,7 @@ export function buildInitialStagesState(
       customPrice:
         customPrices && typeof customPrices[st.id] === 'number'
           ? customPrices[st.id]
-          : st.defaultStagePrice,
+          : Number((st.defaultStagePrice * rate).toFixed(2)),
       approvedAt,
       approvedBy,
     };
@@ -267,6 +278,11 @@ function normalizeProject(raw: EditorialProject): EditorialProject {
 
   return {
     ...raw,
+    currency: (raw.currency as CurrencyCode) || 'USD',
+    exchangeRate:
+      typeof raw.exchangeRate === 'number' && raw.exchangeRate > 0
+        ? raw.exchangeRate
+        : getExchangeRateForCurrency((raw.currency as CurrencyCode) || 'USD'),
     detectedSpecs: raw.detectedSpecs || defaultSpecs,
     clientSpecs: raw.clientSpecs || defaultSpecs,
     specsMatch: typeof raw.specsMatch === 'boolean' ? raw.specsMatch : true,
@@ -340,6 +356,8 @@ function getDemoSeedProjects(): EditorialProject[] {
     specsMatch: true,
     projectStatus: 'active',
     correctionChannel: 'whatsapp',
+    currency: 'USD',
+    exchangeRate: 1,
     totalCost: 993,
     deposit50: 496.5,
     depositPaid: true,
@@ -460,8 +478,10 @@ function getDemoSeedProjects(): EditorialProject[] {
     specsMatch: false,
     projectStatus: 'pending_human_review',
     correctionChannel: 'email',
-    totalCost: 1215,
-    deposit50: 607.5,
+    currency: 'DOP',
+    exchangeRate: 60.5,
+    totalCost: convertUsdToCurrency(1215, 'DOP'),
+    deposit50: convertUsdToCurrency(607.5, 'DOP'),
     depositPaid: false,
     balancePaid: false,
     paymentValidated: false,
@@ -483,7 +503,11 @@ function getDemoSeedProjects(): EditorialProject[] {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '',
     stage10UppercaseApproval: '',
-    stages: buildInitialStagesState('pdf', { specsMatch: false }),
+    stages: buildInitialStagesState('pdf', {
+      specsMatch: false,
+      currency: 'DOP',
+      exchangeRate: 60.5,
+    }),
     addendums: [],
     logs: [],
     auditLogs: [
@@ -538,6 +562,12 @@ export async function fetchPricingSettings(): Promise<PricingSettings> {
           extra_printed_sample_cost: Number(data.extra_printed_sample_cost),
           whatsapp_official: data.whatsapp_official || DEFAULT_PRICING_SETTINGS.whatsapp_official,
           email_official: data.email_official || DEFAULT_PRICING_SETTINGS.email_official,
+          default_currency:
+            (data.default_currency as CurrencyCode) || DEFAULT_PRICING_SETTINGS.default_currency,
+          exchange_rates: {
+            ...DEFAULT_EXCHANGE_RATES,
+            ...(data.exchange_rates || {}),
+          },
         };
       }
     } catch {
@@ -549,7 +579,15 @@ export async function fetchPricingSettings(): Promise<PricingSettings> {
     const raw = localStorage.getItem(STORAGE_KEYS.PRICING);
     if (raw) {
       try {
-        return { ...DEFAULT_PRICING_SETTINGS, ...JSON.parse(raw) };
+        const parsed = JSON.parse(raw);
+        return {
+          ...DEFAULT_PRICING_SETTINGS,
+          ...parsed,
+          exchange_rates: {
+            ...DEFAULT_EXCHANGE_RATES,
+            ...(parsed.exchange_rates || {}),
+          },
+        };
       } catch {
         return DEFAULT_PRICING_SETTINGS;
       }
@@ -703,6 +741,8 @@ export async function saveOrUpdateProject(
             specs_match: updated.specsMatch,
             project_status: updated.projectStatus,
             correction_channel: updated.correctionChannel,
+            currency: updated.currency,
+            exchange_rate: updated.exchangeRate,
             total_cost: updated.totalCost,
             deposit_50: updated.deposit50,
             deposit_paid: updated.depositPaid,
@@ -780,6 +820,8 @@ export async function createProjectPendingHumanReview(params: {
   detectedSpecs: ProjectSpecsSnapshot;
   clientSpecs: ProjectSpecsSnapshot;
   correctionChannel: CorrectionChannel;
+  currency: CurrencyCode;
+  exchangeRate: number;
   totalCost: number;
   deposit50: number;
 }): Promise<{ project: EditorialProject; session: AuthSessionUser }> {
@@ -853,6 +895,8 @@ export async function createProjectPendingHumanReview(params: {
     specsMatch: false,
     projectStatus: 'pending_human_review',
     correctionChannel: params.correctionChannel,
+    currency: params.currency,
+    exchangeRate: params.exchangeRate,
     totalCost: params.totalCost,
     deposit50: params.deposit50,
     depositPaid: false,
@@ -876,7 +920,11 @@ export async function createProjectPendingHumanReview(params: {
     finalFilesUrl: '/ATENEO_OCOENO_FINAL.pdf',
     isbnCode: '',
     stage10UppercaseApproval: '',
-    stages: buildInitialStagesState(params.clientSpecs.entryCondition, { specsMatch: false }),
+    stages: buildInitialStagesState(params.clientSpecs.entryCondition, {
+      specsMatch: false,
+      currency: params.currency,
+      exchangeRate: params.exchangeRate,
+    }),
     addendums: [],
     logs: [],
     auditLogs: [],
@@ -921,6 +969,8 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
   clientSpecs: ProjectSpecsSnapshot;
   specsMatch: boolean;
   correctionChannel: CorrectionChannel;
+  currency: CurrencyCode;
+  exchangeRate: number;
   totalCost: number;
   deposit50: number;
   paymentAmountReported: number;
@@ -976,8 +1026,9 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
       actorRole: 'client',
       actorName: params.clientName.trim(),
       eventType: 'payment_submitted',
-      notes: `Contrato firmado electrónicamente y comprobante del 50 % estricto (USD ${params.paymentAmountReported.toFixed(
-        2
+      notes: `Contrato firmado electrónicamente y comprobante del 50 % estricto (${formatMoney(
+        params.paymentAmountReported,
+        params.currency
       )}) enviado para validación administrativa.`,
       evidenceUrl: params.paymentProofUrl,
       metadata: {
@@ -1011,6 +1062,8 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     specsMatch: params.specsMatch,
     projectStatus: 'pending_payment_validation' as ProjectOverallStatus,
     correctionChannel: params.correctionChannel,
+    currency: params.currency,
+    exchangeRate: params.exchangeRate,
     totalCost: params.totalCost,
     deposit50: params.deposit50,
     depositPaid: false,
@@ -1042,6 +1095,8 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
       specsMatch: true,
       paymentSubmitted: true,
       paymentValidated: false,
+      currency: params.currency,
+      exchangeRate: params.exchangeRate,
     }),
     addendums: [],
     logs: [],

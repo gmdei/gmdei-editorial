@@ -4,11 +4,15 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   CorrectionChannel,
+  CurrencyCode,
   DEFAULT_PRICING_SETTINGS,
   ENTRY_CONDITIONS_LADDER,
   EntryConditionId,
   PricingSettings,
   ProjectSpecsSnapshot,
+  SUPPORTED_CURRENCIES,
+  convertUsdToCurrency,
+  formatMoney,
 } from '@/lib/editorial-data';
 import { analyzeEditorialFile, FileAnalysisResult } from '@/lib/file-analyzer';
 import { calculateQuoteBreakdown, generateContractPdfBytes } from '@/lib/pdf-contract';
@@ -40,6 +44,7 @@ import {
 export default function DynamicQuoter() {
   const router = useRouter();
   const [pricing, setPricing] = useState<PricingSettings>(DEFAULT_PRICING_SETTINGS);
+  const [selectedCurrency, setSelectedCurrency] = useState<CurrencyCode>('USD');
 
   // Datos del cliente y proyecto
   const [projectCode, setProjectCode] = useState<string>('GMDEI-2026-4810');
@@ -101,13 +106,26 @@ export default function DynamicQuoter() {
     password: string;
     code: string;
     deposit50?: number;
+    currency?: CurrencyCode;
     whatsappUrl?: string;
   } | null>(null);
 
   useEffect(() => {
     const randomNum = Math.floor(1000 + Math.random() * 9000);
     setProjectCode(`GMDEI-2026-${randomNum}`);
-    fetchPricingSettings().then((s) => setPricing(s));
+    const urlParams =
+      typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const urlCurrency = urlParams?.get('moneda')?.toUpperCase() as CurrencyCode | undefined;
+    const isValidUrlCurrency = SUPPORTED_CURRENCIES.some((c) => c.code === urlCurrency);
+
+    fetchPricingSettings().then((s) => {
+      setPricing(s);
+      if (isValidUrlCurrency && urlCurrency) {
+        setSelectedCurrency(urlCurrency);
+      } else if (s.default_currency) {
+        setSelectedCurrency(s.default_currency);
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -297,15 +315,16 @@ export default function DynamicQuoter() {
     detectedTables: activeSpecs.tables,
     tableSpecifications: activeSpecs.tableSpecifications,
     correctionChannel: correctionChannel || 'whatsapp',
+    currency: selectedCurrency,
     pricing,
   });
 
-  // Prellenar monto exacto 50% al generar firma si aún está vacío
+  // Prellenar o actualizar monto exacto 50% al generar firma o cambiar moneda
   useEffect(() => {
-    if (signatureStampedUrl && !reportedDepositAmount) {
+    if (signatureStampedUrl) {
       setReportedDepositAmount(breakdown.deposit50.toFixed(2));
     }
-  }, [signatureStampedUrl, breakdown.deposit50, reportedDepositAmount]);
+  }, [signatureStampedUrl, breakdown.deposit50, selectedCurrency]);
 
   const parsedReportedAmount = Number(reportedDepositAmount.replace(',', '.'));
   const isStrict50AmountValid =
@@ -436,6 +455,7 @@ export default function DynamicQuoter() {
         detectedTables,
         tableSpecifications,
         correctionChannel,
+        currency: selectedCurrency,
         pricing,
         signatureDataUrl: sigDataUrl || undefined,
       });
@@ -475,6 +495,8 @@ export default function DynamicQuoter() {
         detectedSpecs: detectedSpecsSnapshot,
         clientSpecs: clientSpecsSnapshot,
         correctionChannel: correctionChannel || 'whatsapp',
+        currency: selectedCurrency,
+        exchangeRate: breakdown.exchangeRate,
         totalCost: breakdown.totalCost,
         deposit50: breakdown.deposit50,
       });
@@ -515,8 +537,9 @@ export default function DynamicQuoter() {
     }
     if (!isStrict50AmountValid) {
       setFormError(
-        `El monto del depósito debe coincidir exactamente con el 50 % calculado en la cotización: USD ${breakdown.deposit50.toFixed(
-          2
+        `El monto del depósito debe coincidir exactamente con el 50 % calculado en la cotización: ${formatMoney(
+          breakdown.deposit50,
+          selectedCurrency
         )}.`
       );
       return;
@@ -553,6 +576,8 @@ export default function DynamicQuoter() {
         clientSpecs: detectedSpecsSnapshot,
         specsMatch: true,
         correctionChannel,
+        currency: selectedCurrency,
+        exchangeRate: breakdown.exchangeRate,
         totalCost: breakdown.totalCost,
         deposit50: breakdown.deposit50,
         paymentAmountReported: parsedReportedAmount,
@@ -572,7 +597,8 @@ export default function DynamicQuoter() {
         `• Teléfono: ${project.clientPhone}`,
         `• Correo: ${project.clientEmail}`,
         `• Título del libro: "${project.bookTitle}"`,
-        `• Monto exacto 50 % transferido: USD ${project.deposit50.toFixed(2)}`,
+        `• Moneda de cotización: ${project.currency} (${breakdown.currencyDef.name})`,
+        `• Monto exacto 50 % transferido: ${formatMoney(project.deposit50, project.currency)}`,
         `• Canal único elegido: ${project.correctionChannel.toUpperCase()}`,
         `• Comprobante: ${receiptLinkText}`,
       ].join('\n');
@@ -588,6 +614,7 @@ export default function DynamicQuoter() {
         password: clientPassword || 'GMDEI-2026!',
         code: project.code,
         deposit50: project.deposit50,
+        currency: project.currency,
         whatsappUrl: waUrl,
       });
     } catch {
@@ -619,6 +646,40 @@ export default function DynamicQuoter() {
             Detectamos tu archivo automáticamente, confirmamos contigo que todo coincida y definimos
             tu ruta editorial con transparencia total.
           </p>
+
+          {/* SELECTOR MULTIMONEDA (DOP, USD, EUR, BOB, MXN, COP) */}
+          <div className="mt-6 inline-flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-[#DCE4E4] bg-white p-2 shadow-xs">
+            <span className="px-2 text-xs font-bold uppercase tracking-wider text-[#526C7A]">
+              Moneda:
+            </span>
+            {SUPPORTED_CURRENCIES.map((cur) => {
+              const active = selectedCurrency === cur.code;
+              return (
+                <button
+                  key={cur.code}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCurrency(cur.code);
+                    setPdfBlobUrl('');
+                  }}
+                  aria-pressed={active}
+                  className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                    active
+                      ? 'bg-[#07517A] text-white shadow-xs'
+                      : 'bg-[#F8FAFC] text-[#07517A] hover:bg-[#F0F6FA]'
+                  }`}
+                >
+                  {cur.code} ({cur.symbol})
+                </button>
+              );
+            })}
+          </div>
+          {selectedCurrency !== 'USD' && (
+            <p className="mt-2 text-xs font-semibold text-[#526C7A]">
+              Cotizando en <strong>{breakdown.currencyDef.name} ({selectedCurrency})</strong> ·
+              Tasa configurada: 1 USD = {breakdown.exchangeRate.toFixed(2)} {selectedCurrency}
+            </p>
+          )}
         </div>
 
         <div className="mt-12 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
@@ -651,7 +712,12 @@ export default function DynamicQuoter() {
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     {ENTRY_CONDITIONS_LADDER.map((cond) => {
                       const isSelected = entryCondition === cond.id;
-                      const surchargeAmount = Number(pricing[cond.surchargeKey] || 0);
+                      const surchargeUsd = Number(pricing[cond.surchargeKey] || 0);
+                      const surchargeConverted = convertUsdToCurrency(
+                        surchargeUsd,
+                        selectedCurrency,
+                        pricing.exchange_rates
+                      );
                       return (
                         <label
                           key={cond.id}
@@ -695,7 +761,9 @@ export default function DynamicQuoter() {
                               {cond.prerequisiteSteps.length} paso(s)
                             </span>
                             <span className="text-[#E93416]">
-                              {surchargeAmount === 0 ? 'Base (+USD 0)' : `+ USD ${surchargeAmount}`}
+                              {surchargeConverted === 0
+                                ? `Base (+${selectedCurrency} 0)`
+                                : `+ ${formatMoney(surchargeConverted, selectedCurrency)}`}
                             </span>
                           </div>
                         </label>
@@ -832,8 +900,11 @@ export default function DynamicQuoter() {
                       className="h-4 w-4 accent-[#E93416]"
                     />
                     <span>
-                      Detectamos {detectedImages} imágenes. ¿Deseas edición y retoque profesional? (+ USD{' '}
-                      {(detectedImages * pricing.image_edit_cost).toFixed(2)})
+                      Detectamos {detectedImages} imágenes. ¿Deseas edición y retoque profesional? (+{' '}
+                      {formatMoney(
+                        detectedImages * breakdown.imageEditUnitCost,
+                        selectedCurrency
+                      )})
                     </span>
                   </label>
                 </div>
@@ -853,8 +924,8 @@ export default function DynamicQuoter() {
                       className="h-4 w-4 accent-[#E93416]"
                     />
                     <span>
-                      No se detectaron imágenes. ¿Deseas agregar imágenes nuevas? (USD{' '}
-                      {pricing.image_insert_cost}/img)
+                      No se detectaron imágenes. ¿Deseas agregar imágenes nuevas? (
+                      {formatMoney(breakdown.imageInsertUnitCost, selectedCurrency)}/img)
                     </span>
                   </label>
                   {wantsToAddImagesWhenZero && (
@@ -878,8 +949,11 @@ export default function DynamicQuoter() {
               {detectedTables > 0 && (
                 <div className="mt-4 rounded-xl border border-[#07517A]/30 bg-[#F7F4EE] p-3.5">
                   <label htmlFor="tableSpecifications" className="block text-xs font-bold text-[#07517A]">
-                    Especificación de las {detectedTables} tablas detectadas (+ USD{' '}
-                    {(detectedTables * pricing.table_layout_cost).toFixed(2)}): *
+                    Especificación de las {detectedTables} tablas detectadas (+{' '}
+                    {formatMoney(
+                      detectedTables * breakdown.tableLayoutUnitCost,
+                      selectedCurrency
+                    )}): *
                   </label>
                   <textarea
                     id="tableSpecifications"
@@ -1452,7 +1526,8 @@ export default function DynamicQuoter() {
                       FORMULARIO OBLIGATORIO DE PAGO INICIAL (50 % EXACTO)
                     </span>
                     <h4 className="font-editorial mt-1 text-lg font-bold text-[#07517A]">
-                      Registra tu transferencia estricta del 50 % (USD {breakdown.deposit50.toFixed(2)})
+                      Registra tu transferencia estricta del 50 % (
+                      {formatMoney(breakdown.deposit50, selectedCurrency)})
                     </h4>
                     <p className="mt-0.5 text-xs text-[#526C7A]">
                       Una vez enviado el comprobante, se guardará en tu expediente, se notificará en{' '}
@@ -1486,7 +1561,8 @@ export default function DynamicQuoter() {
                         htmlFor="reportedDepositAmount"
                         className="block text-xs font-bold text-[#07517A]"
                       >
-                        Monto exacto transferido (50 % requerido: USD {breakdown.deposit50.toFixed(2)}) *
+                        Monto exacto transferido (50 % requerido:{' '}
+                        {formatMoney(breakdown.deposit50, selectedCurrency)}) *
                       </label>
                       <input
                         id="reportedDepositAmount"
@@ -1504,7 +1580,8 @@ export default function DynamicQuoter() {
                       />
                       {reportedDepositAmount.trim() !== '' && !isStrict50AmountValid && (
                         <p className="mt-1 text-[11px] font-bold text-[#C82A10]">
-                          Debe coincidir exactamente con USD {breakdown.deposit50.toFixed(2)} (50 %).
+                          Debe coincidir exactamente con{' '}
+                          {formatMoney(breakdown.deposit50, selectedCurrency)} (50 %).
                         </p>
                       )}
                     </div>
@@ -1558,8 +1635,9 @@ export default function DynamicQuoter() {
                     />
                     <span>
                       Confirmo explícitamente haber depositado el <strong>50 % estricto</strong> de la
-                      cotización (<strong>USD {breakdown.deposit50.toFixed(2)}</strong>) y entiendo que
-                      el portal de producción quedará activo en cuanto el equipo de gmDEI valide la
+                      cotización (
+                      <strong>{formatMoney(breakdown.deposit50, selectedCurrency)}</strong>) y entiendo
+                      que el portal de producción quedará activo en cuanto el equipo de gmDEI valide la
                       transferencia.
                     </span>
                   </label>
@@ -1604,8 +1682,9 @@ export default function DynamicQuoter() {
                       ? 'Registrando comprobante y expediente...'
                       : !signatureStampedUrl
                       ? 'Estampa tu firma en el PDF arriba para habilitar el envío'
-                      : `Enviar Comprobante 50 % (USD ${breakdown.deposit50.toFixed(
-                          2
+                      : `Enviar Comprobante 50 % (${formatMoney(
+                          breakdown.deposit50,
+                          selectedCurrency
                         )}) a gmDEI →`}
                   </button>
                 </form>
@@ -1701,45 +1780,50 @@ export default function DynamicQuoter() {
               <div className="space-y-2.5 text-sm">
                 <div className="flex justify-between">
                   <span className="text-[#526C7A]">
-                    Diagramación ({activeSpecs.pages} págs × USD {pricing.base_rate_per_page.toFixed(2)})
+                    Diagramación ({activeSpecs.pages} págs ×{' '}
+                    {formatMoney(breakdown.ratePerPageConverted, selectedCurrency)})
                   </span>
-                  <span className="font-bold">USD {breakdown.pagesCost.toFixed(2)}</span>
+                  <span className="font-bold">
+                    {formatMoney(breakdown.pagesCost, selectedCurrency)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#526C7A]">
                     Condición de entrada ({breakdown.conditionObj.badge})
                   </span>
-                  <span className="font-bold">USD {breakdown.conditionSurcharge.toFixed(2)}</span>
+                  <span className="font-bold">
+                    {formatMoney(breakdown.conditionSurcharge, selectedCurrency)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#526C7A]">Tratamiento de imágenes / tablas</span>
                   <span className="font-bold">
-                    USD{' '}
-                    {(
+                    {formatMoney(
                       breakdown.imageEditCost +
-                      breakdown.imageInsertCost +
-                      breakdown.tableCost
-                    ).toFixed(2)}
+                        breakdown.imageInsertCost +
+                        breakdown.tableCost,
+                      selectedCurrency
+                    )}
                   </span>
                 </div>
 
                 <div className="border-t border-[#DCE4E4] pt-3">
-                  <div className="flex items-baseline justify-between">
+                  <div className="flex items-baseline justify-between gap-2">
                     <span className="font-bold text-[#07517A]">
                       {specsAgreement === 'disagree'
                         ? 'Estimado preliminar (sujeto a revisión)'
-                        : 'Total Proyecto Editorial'}
+                        : `Total Proyecto (${selectedCurrency})`}
                     </span>
-                    <span className="font-editorial text-3xl font-bold text-[#07517A]">
-                      USD {breakdown.totalCost.toFixed(2)}
+                    <span className="font-editorial text-2xl font-bold text-[#07517A] sm:text-3xl">
+                      {formatMoney(breakdown.totalCost, selectedCurrency)}
                     </span>
                   </div>
                   <div className="mt-3 flex items-center justify-between rounded-2xl bg-[#07517A] px-5 py-3.5 text-white">
                     <span className="text-xs font-bold uppercase tracking-wider">
                       Anticipo estricto 50 %
                     </span>
-                    <span className="font-editorial text-2xl font-bold text-[#FFC0AE]">
-                      USD {breakdown.deposit50.toFixed(2)}
+                    <span className="font-editorial text-xl font-bold text-[#FFC0AE] sm:text-2xl">
+                      {formatMoney(breakdown.deposit50, selectedCurrency)}
                     </span>
                   </div>
                 </div>
@@ -1821,9 +1905,10 @@ export default function DynamicQuoter() {
                     ¡Comprobante guardado con éxito!
                   </h3>
                   <p className="mt-2 text-xs leading-relaxed text-[#425B69]">
-                    Tu comprobante del 50 % (USD {resultModal.deposit50?.toFixed(2)}) ya aparece en{' '}
-                    <code>/admin</code> para validación. Envía también el resumen directo al
-                    WhatsApp oficial de gmDEI para agilizar la activación de tu portal:
+                    Tu comprobante del 50 % (
+                    {formatMoney(resultModal.deposit50 || 0, resultModal.currency || selectedCurrency)})
+                    ya aparece en <code>/admin</code> para validación. Envía también el resumen
+                    directo al WhatsApp oficial de gmDEI para agilizar la activación de tu portal:
                   </p>
                 </>
               )}

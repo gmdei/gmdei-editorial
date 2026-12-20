@@ -8,6 +8,81 @@ export type EntryConditionId =
 
 export type CorrectionChannel = 'whatsapp' | 'email';
 
+export type CurrencyCode = 'USD' | 'DOP' | 'EUR' | 'BOB' | 'MXN' | 'COP';
+
+export interface CurrencyDefinition {
+  code: CurrencyCode;
+  name: string;
+  symbol: string;
+  locale: string;
+  defaultRatePerUsd: number;
+}
+
+export const SUPPORTED_CURRENCIES: CurrencyDefinition[] = [
+  { code: 'USD', name: 'Dólar Estadounidense', symbol: 'US$', locale: 'en-US', defaultRatePerUsd: 1 },
+  { code: 'DOP', name: 'Peso Dominicano', symbol: 'RD$', locale: 'es-DO', defaultRatePerUsd: 60.5 },
+  { code: 'EUR', name: 'Euro', symbol: '€', locale: 'es-ES', defaultRatePerUsd: 0.92 },
+  { code: 'BOB', name: 'Boliviano', symbol: 'Bs.', locale: 'es-BO', defaultRatePerUsd: 6.96 },
+  { code: 'MXN', name: 'Peso Mexicano', symbol: 'MX$', locale: 'es-MX', defaultRatePerUsd: 19.5 },
+  { code: 'COP', name: 'Peso Colombiano', symbol: 'COP$', locale: 'es-CO', defaultRatePerUsd: 4200 },
+];
+
+export const DEFAULT_EXCHANGE_RATES: Record<CurrencyCode, number> = {
+  USD: 1,
+  DOP: 60.5,
+  EUR: 0.92,
+  BOB: 6.96,
+  MXN: 19.5,
+  COP: 4200,
+};
+
+export function getCurrencyDefinition(code?: CurrencyCode): CurrencyDefinition {
+  return (
+    SUPPORTED_CURRENCIES.find((c) => c.code === code) || SUPPORTED_CURRENCIES[0]
+  );
+}
+
+export function getExchangeRateForCurrency(
+  currency: CurrencyCode,
+  rates?: Partial<Record<CurrencyCode, number>>
+): number {
+  if (currency === 'USD') return 1;
+  const candidate = rates?.[currency];
+  if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0) {
+    return candidate;
+  }
+  return DEFAULT_EXCHANGE_RATES[currency] || 1;
+}
+
+export function convertUsdToCurrency(
+  amountUsd: number,
+  currency: CurrencyCode,
+  rates?: Partial<Record<CurrencyCode, number>>
+): number {
+  const rate = getExchangeRateForCurrency(currency, rates);
+  return Number((amountUsd * rate).toFixed(2));
+}
+
+export function formatMoney(amount: number, currency: CurrencyCode = 'USD'): string {
+  const def = getCurrencyDefinition(currency);
+  const safeVal = Number.isFinite(amount) ? amount : 0;
+  const formattedNumber = safeVal.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${def.code} ${formattedNumber}`;
+}
+
+export function formatMoneyWithSymbol(amount: number, currency: CurrencyCode = 'USD'): string {
+  const def = getCurrencyDefinition(currency);
+  const safeVal = Number.isFinite(amount) ? amount : 0;
+  const formattedNumber = safeVal.toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return `${def.symbol} ${formattedNumber} (${def.code})`;
+}
+
 export type StageStatus =
   | 'locked'
   | 'in_progress'
@@ -114,6 +189,8 @@ export interface PricingSettings {
   extra_printed_sample_cost: number;
   whatsapp_official: string;
   email_official: string;
+  default_currency: CurrencyCode;
+  exchange_rates: Record<CurrencyCode, number>;
 }
 
 export interface AgentQuickReply {
@@ -207,6 +284,8 @@ export interface EditorialProject {
   specsMatch: boolean;
   projectStatus: ProjectOverallStatus;
   correctionChannel: CorrectionChannel;
+  currency: CurrencyCode;
+  exchangeRate: number;
   totalCost: number;
   deposit50: number;
   depositPaid: boolean;
@@ -312,6 +391,8 @@ export const DEFAULT_PRICING_SETTINGS: PricingSettings = {
   extra_printed_sample_cost: 95,
   whatsapp_official: '59170000000',
   email_official: 'correcciones@gmdei.com',
+  default_currency: 'USD',
+  exchange_rates: { ...DEFAULT_EXCHANGE_RATES },
 };
 
 /**

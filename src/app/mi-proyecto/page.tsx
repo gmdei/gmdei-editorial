@@ -14,6 +14,8 @@ import {
   Stage4CorrectionSubmission,
   Stage4GeolocatedCorrectionItem,
   StageStatus,
+  convertUsdToCurrency,
+  formatMoney,
 } from '@/lib/editorial-data';
 import {
   AuthSessionUser,
@@ -323,7 +325,10 @@ export default function MiProyectoPage() {
     const parsedAmt = Number(portalDepositAmount.replace(',', '.'));
     if (!Number.isFinite(parsedAmt) || Math.abs(parsedAmt - project.deposit50) >= 0.01) {
       setStatusBanner(
-        `El monto debe coincidir exactamente con el 50 % requerido: USD ${project.deposit50.toFixed(2)}.`
+        `El monto debe coincidir exactamente con el 50 % requerido: ${formatMoney(
+          project.deposit50,
+          project.currency
+        )}.`
       );
       return;
     }
@@ -350,8 +355,9 @@ export default function MiProyectoPage() {
         actorRole: 'client',
         actorName: project.clientName,
         eventType: 'payment_submitted',
-        notes: `Comprobante de depósito 50 % estricto (USD ${parsedAmt.toFixed(
-          2
+        notes: `Comprobante de depósito 50 % estricto (${formatMoney(
+          parsedAmt,
+          project.currency
         )}) cargado desde el portal del cliente.`,
         evidenceUrl: uploaded.url,
       });
@@ -375,7 +381,7 @@ export default function MiProyectoPage() {
         `• Código: ${saved.code}`,
         `• Autor: ${saved.clientName} (${saved.clientPhone} / ${saved.clientEmail})`,
         `• Libro: "${saved.bookTitle}"`,
-        `• Monto 50 % exacto: USD ${saved.deposit50.toFixed(2)}`,
+        `• Monto 50 % exacto: ${formatMoney(saved.deposit50, saved.currency)}`,
         `• Comprobante: ${uploaded.fileName}`,
       ].join('\n');
       window.open(
@@ -745,9 +751,10 @@ export default function MiProyectoPage() {
   // Adenda por costo extra cuando llega a 0 chances
   const handleRequestExtraCostQuote = async () => {
     const isSampleZero = isPhysicalSampleStage && project.printedSamplesLeft === 0;
-    const amount = isSampleZero
+    const amountUsd = isSampleZero
       ? pricing.extra_printed_sample_cost
       : pricing.extra_round_cost;
+    const amount = convertUsdToCurrency(amountUsd, project.currency, pricing.exchange_rates);
 
     const newAddendum: ExtraAddendum = {
       id: `add-${Date.now()}`,
@@ -768,8 +775,9 @@ export default function MiProyectoPage() {
     });
     setProject(saved);
     setStatusBanner(
-      `✓ Solicitud de adenda (USD ${amount.toFixed(
-        2
+      `✓ Solicitud de adenda (${formatMoney(
+        amount,
+        project.currency
       )}) enviada al Panel Administrativo (/admin).`
     );
   };
@@ -887,9 +895,10 @@ export default function MiProyectoPage() {
                   Comprobante del 50 % recibido · Pendiente de validación en Administración
                 </h2>
                 <p className="mt-1 text-xs leading-relaxed sm:text-sm">
-                  Recibimos tu comprobante por <strong>USD {project.deposit50.toFixed(2)}</strong>.
-                  Las etapas de producción (Etapa 4 a 11) se habilitarán automáticamente en cuanto
-                  el equipo valide tu transferencia bancaria en <code>/admin</code>.
+                  Recibimos tu comprobante por{' '}
+                  <strong>{formatMoney(project.deposit50, project.currency)}</strong>. Las etapas
+                  de producción (Etapa 4 a 11) se habilitarán automáticamente en cuanto el equipo
+                  valide tu transferencia bancaria en <code>/admin</code>.
                 </p>
               </div>
             </div>
@@ -1127,7 +1136,7 @@ export default function MiProyectoPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DCE4E4] pb-4">
                 <div>
                   <span className="text-xs font-bold uppercase tracking-widest text-[#E93416]">
-                    {stageDef.code} · TARIFA: USD {stageState.customPrice.toFixed(2)}
+                    {stageDef.code} · TARIFA: {formatMoney(stageState.customPrice, project.currency)}
                   </span>
                   <h2 className="font-editorial mt-1 text-2xl font-bold text-[#07517A] sm:text-3xl">
                     {stageDef.title}
@@ -1221,7 +1230,8 @@ export default function MiProyectoPage() {
                       {project.paymentSubmittedAt ? (
                         <div>
                           <h3 className="font-editorial text-lg font-bold text-[#07517A]">
-                            Transferencia del 50 % (USD {project.deposit50.toFixed(2)}) en revisión
+                            Transferencia del 50 % ({formatMoney(project.deposit50, project.currency)}
+                            ) en revisión
                           </h3>
                           <p className="mt-1 text-xs text-[#425B69]">
                             Comprobante cargado: <strong>{project.paymentProofName}</strong> el{' '}
@@ -1233,8 +1243,8 @@ export default function MiProyectoPage() {
                       ) : (
                         <form onSubmit={handleSubmitStage3ProofFromPortal} className="space-y-3">
                           <h3 className="font-editorial text-lg font-bold text-[#07517A]">
-                            ¡Etapa 2 aprobada! Registra tu depósito estricto del 50 % (USD{' '}
-                            {project.deposit50.toFixed(2)})
+                            ¡Etapa 2 aprobada! Registra tu depósito estricto del 50 % (
+                            {formatMoney(project.deposit50, project.currency)})
                           </h3>
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div>
@@ -1242,7 +1252,7 @@ export default function MiProyectoPage() {
                                 htmlFor="portalDepositAmount"
                                 className="block text-xs font-bold text-[#07517A]"
                               >
-                                Monto exacto transferido (USD) *
+                                Monto exacto transferido ({project.currency}) *
                               </label>
                               <input
                                 id="portalDepositAmount"
@@ -1280,8 +1290,8 @@ export default function MiProyectoPage() {
                               onChange={(e) => setPortalStrict50Checked(e.target.checked)}
                               className="h-4 w-4 accent-[#E93416]"
                             />
-                            Confirmo el depósito estricto del 50 % (USD{' '}
-                            {project.deposit50.toFixed(2)}).
+                            Confirmo el depósito estricto del 50 % (
+                            {formatMoney(project.deposit50, project.currency)}).
                           </label>
                           <button
                             type="submit"
@@ -1804,7 +1814,9 @@ export default function MiProyectoPage() {
                         className="rounded-lg border border-[#DCE4E4] bg-[#F7F4EE] p-3"
                       >
                         <div className="flex items-center justify-between">
-                          <strong className="text-[#07517A]">USD {add.amount.toFixed(2)}</strong>
+                          <strong className="text-[#07517A]">
+                            {formatMoney(add.amount, project.currency)}
+                          </strong>
                           <span
                             className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
                               add.status === 'approved_paid'

@@ -59,6 +59,8 @@ create table if not exists public.pricing_settings (
   extra_printed_sample_cost numeric(10,2) not null default 95.00,    -- Costo por muestra física impresa extra
   whatsapp_official text not null default '59170000000',
   email_official text not null default 'correcciones@gmdei.com',
+  default_currency text not null default 'USD' check (default_currency in ('USD', 'DOP', 'EUR', 'BOB', 'MXN', 'COP')),
+  exchange_rates jsonb not null default '{"USD":1,"DOP":60.5,"EUR":0.92,"BOB":6.96,"MXN":19.5,"COP":4200}'::jsonb,
   updated_at timestamptz not null default now()
 );
 
@@ -104,6 +106,8 @@ create table if not exists public.projects (
     )
   ),
   correction_channel text not null check (correction_channel in ('whatsapp', 'email')),
+  currency text not null default 'USD' check (currency in ('USD', 'DOP', 'EUR', 'BOB', 'MXN', 'COP')),
+  exchange_rate numeric(12,4) not null default 1.0000,
   total_cost numeric(10,2) not null default 0,
   deposit_50 numeric(10,2) not null default 0,
   deposit_paid boolean not null default false,

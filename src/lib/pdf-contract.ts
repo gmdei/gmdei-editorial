@@ -1,12 +1,16 @@
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import {
   CorrectionChannel,
+  CurrencyCode,
   EDITORIAL_STAGES_11,
   ENTRY_CONDITIONS_LADDER,
   EditorialProject,
   EntryConditionId,
   PricingSettings,
   STAGE_STATUS_META,
+  formatMoney,
+  getCurrencyDefinition,
+  getExchangeRateForCurrency,
 } from './editorial-data';
 
 export interface QuoteContractPayload {
@@ -24,6 +28,7 @@ export interface QuoteContractPayload {
   detectedTables: number;
   tableSpecifications: string;
   correctionChannel: CorrectionChannel;
+  currency?: CurrencyCode;
   pricing: PricingSettings;
   stagePrices?: Record<number, number>;
   signatureDataUrl?: string; // PNG base64 del canvas de firma
@@ -43,30 +48,44 @@ export function calculateQuoteBreakdown(
     stagePrices,
   } = payload;
 
+  const currency: CurrencyCode = payload.currency || pricing.default_currency || 'USD';
+  const exchangeRate = getExchangeRateForCurrency(currency, pricing.exchange_rates);
+  const toCur = (usdVal: number) => Number((usdVal * exchangeRate).toFixed(2));
+
   const conditionObj =
     ENTRY_CONDITIONS_LADDER.find((c) => c.id === entryCondition) || ENTRY_CONDITIONS_LADDER[0];
 
-  const pagesCost = Math.max(1, detectedPages) * pricing.base_rate_per_page;
-  const conditionSurcharge = Number(pricing[conditionObj.surchargeKey] || 0);
+  const ratePerPageConverted = toCur(pricing.base_rate_per_page);
+  const imageEditUnitCost = toCur(pricing.image_edit_cost);
+  const imageInsertUnitCost = toCur(pricing.image_insert_cost);
+  const tableLayoutUnitCost = toCur(pricing.table_layout_cost);
+
+  const pagesCost = toCur(Math.max(1, detectedPages) * pricing.base_rate_per_page);
+  const conditionSurcharge = toCur(Number(pricing[conditionObj.surchargeKey] || 0));
 
   const imageEditCost =
-    detectedImages > 0 && wantsImageEditing ? detectedImages * pricing.image_edit_cost : 0;
+    detectedImages > 0 && wantsImageEditing
+      ? toCur(detectedImages * pricing.image_edit_cost)
+      : 0;
   const imageInsertCost =
-    detectedImages === 0 && imagesToAdd > 0 ? imagesToAdd * pricing.image_insert_cost : 0;
-  const tableCost = detectedTables > 0 ? detectedTables * pricing.table_layout_cost : 0;
+    detectedImages === 0 && imagesToAdd > 0
+      ? toCur(imagesToAdd * pricing.image_insert_cost)
+      : 0;
+  const tableCost =
+    detectedTables > 0 ? toCur(detectedTables * pricing.table_layout_cost) : 0;
 
-  // Suma de ajustes por etapa si el Admin personalizó precios de etapas
   let customStagesDelta = 0;
   if (stagePrices) {
     EDITORIAL_STAGES_11.forEach((st) => {
       if (typeof stagePrices[st.id] === 'number') {
-        customStagesDelta += stagePrices[st.id] - st.defaultStagePrice;
+        customStagesDelta += stagePrices[st.id] - toCur(st.defaultStagePrice);
       }
     });
   }
 
+  const minTotal = toCur(50);
   const totalCost = Math.max(
-    50,
+    minTotal,
     Number(
       (
         pagesCost +
@@ -81,6 +100,13 @@ export function calculateQuoteBreakdown(
   const deposit50 = Number((totalCost * 0.5).toFixed(2));
 
   return {
+    currency,
+    exchangeRate,
+    currencyDef: getCurrencyDefinition(currency),
+    ratePerPageConverted,
+    imageEditUnitCost,
+    imageInsertUnitCost,
+    tableLayoutUnitCost,
     conditionObj,
     pagesCost,
     conditionSurcharge,
@@ -166,12 +192,18 @@ export async function generateContractPdfBytes(
 
   page1.drawText(
     safePdfText(
-      `Codigo de Proyecto: ${payload.projectCode}   |   Fecha: ${new Date().toLocaleDateString('es-BO')}`
+      `Codigo de Proyecto: ${payload.projectCode}   |   Moneda: ${breakdown.currency} (${
+        breakdown.currencyDef.name
+      })${
+        breakdown.currency !== 'USD'
+          ? ` [1 USD = ${breakdown.exchangeRate.toFixed(2)} ${breakdown.currency}]`
+          : ''
+      }   |   Fecha: ${new Date().toLocaleDateString('es-DO')}`
     ),
     {
       x: 36,
       y: height - 78,
-      size: 9,
+      size: 8.5,
       font: fontRegular,
       color: mutedColor,
     }
@@ -267,23 +299,32 @@ export async function generateContractPdfBytes(
   y -= 74;
 
   // Desglose económico
-  page1.drawText(safePdfText('3. DESGLOSE ECONOMICO Y DEPOSITO DEL 50 % INICIAL'), {
-    x: 36,
-    y,
-    size: 11,
-    font: fontBold,
-    color: blueColor,
-  });
+  page1.drawText(
+    safePdfText(
+      `3. DESGLOSE ECONOMICO EN ${breakdown.currency} Y DEPOSITO DEL 50 % INICIAL`
+    ),
+    {
+      x: 36,
+      y,
+      size: 11,
+      font: fontBold,
+      color: blueColor,
+    }
+  );
   y -= 15;
 
+  const cur = breakdown.currency;
   const costRows: Array<[string, string]> = [
     [
-      `Diagramacion base (${payload.detectedPages} paginas x USD ${payload.pricing.base_rate_per_page.toFixed(2)})`,
-      `USD ${breakdown.pagesCost.toFixed(2)}`,
+      `Diagramacion base (${payload.detectedPages} paginas x ${formatMoney(
+        breakdown.ratePerPageConverted,
+        cur
+      )})`,
+      formatMoney(breakdown.pagesCost, cur),
     ],
     [
       `Condicion de entrada: ${breakdown.conditionObj.title}`,
-      `USD ${breakdown.conditionSurcharge.toFixed(2)}`,
+      formatMoney(breakdown.conditionSurcharge, cur),
     ],
   ];
 
@@ -292,19 +333,25 @@ export async function generateContractPdfBytes(
       `Imagenes detectadas en archivo (${payload.detectedImages}) — Edicion solicitada: ${
         payload.wantsImageEditing ? 'SI' : 'NO'
       }`,
-      `USD ${breakdown.imageEditCost.toFixed(2)}`,
+      formatMoney(breakdown.imageEditCost, cur),
     ]);
   } else {
     costRows.push([
-      `Inclusion de imagenes nuevas solicitadas (${payload.imagesToAdd} x USD ${payload.pricing.image_insert_cost.toFixed(2)})`,
-      `USD ${breakdown.imageInsertCost.toFixed(2)}`,
+      `Inclusion de imagenes nuevas solicitadas (${payload.imagesToAdd} x ${formatMoney(
+        breakdown.imageInsertUnitCost,
+        cur
+      )})`,
+      formatMoney(breakdown.imageInsertCost, cur),
     ]);
   }
 
   if (payload.detectedTables > 0) {
     costRows.push([
-      `Maquetacion de tablas detectadas (${payload.detectedTables} x USD ${payload.pricing.table_layout_cost.toFixed(2)})`,
-      `USD ${breakdown.tableCost.toFixed(2)}`,
+      `Maquetacion de tablas detectadas (${payload.detectedTables} x ${formatMoney(
+        breakdown.tableLayoutUnitCost,
+        cur
+      )})`,
+      formatMoney(breakdown.tableCost, cur),
     ]);
   }
 
@@ -312,14 +359,14 @@ export async function generateContractPdfBytes(
     page1.drawText(safePdfText(label), {
       x: 40,
       y,
-      size: 9,
+      size: 8.8,
       font: fontRegular,
       color: inkColor,
     });
     page1.drawText(safePdfText(amount), {
-      x: width - 115,
+      x: width - 132,
       y,
-      size: 9,
+      size: 8.8,
       font: fontBold,
       color: inkColor,
     });
@@ -352,7 +399,9 @@ export async function generateContractPdfBytes(
   });
 
   page1.drawText(
-    safePdfText(`COSTO TOTAL DEL PROYECTO: USD ${breakdown.totalCost.toFixed(2)}`),
+    safePdfText(
+      `COSTO TOTAL DEL PROYECTO: ${formatMoney(breakdown.totalCost, cur)}`
+    ),
     {
       x: 46,
       y: y - 15,
@@ -364,7 +413,7 @@ export async function generateContractPdfBytes(
 
   page1.drawText(
     safePdfText(
-      `DEPOSITO INICIAL REQUERIDO (50 %): USD ${breakdown.deposit50.toFixed(2)}`
+      `DEPOSITO INICIAL REQUERIDO (50 %): ${formatMoney(breakdown.deposit50, cur)}`
     ),
     {
       x: 46,
@@ -620,9 +669,14 @@ export async function generateProjectLogbookPdfBytes(
         ? 'WHATSAPP EXCLUSIVO (Email bloqueado)'
         : 'EMAIL EXCLUSIVO (WhatsApp bloqueado)'
     }`,
-    `Inversion Total: USD ${project.totalCost.toFixed(2)}  |  Anticipo 50%: USD ${project.deposit50.toFixed(
-      2
-    )} (${project.paymentValidated ? 'VALIDADO' : 'PENDIENTE'})`,
+    `Inversion Total: ${formatMoney(project.totalCost, project.currency)}  |  Anticipo 50%: ${formatMoney(
+      project.deposit50,
+      project.currency
+    )} (${project.paymentValidated ? 'VALIDADO' : 'PENDIENTE'})${
+      project.currency !== 'USD'
+        ? `  |  Tasa: 1 USD = ${project.exchangeRate.toFixed(2)} ${project.currency}`
+        : ''
+    }`,
   ];
 
   for (const line of summaryLines) {
@@ -679,9 +733,10 @@ export async function generateProjectLogbookPdfBytes(
 
   const evidenceLines = [
     `[Etapa 1] Detectado: ${project.detectedSpecs.pages} pags, ${project.detectedSpecs.images} img, ${project.detectedSpecs.tables} tablas | Cliente: ${project.clientSpecs.pages} pags, ${project.clientSpecs.images} img (+${project.clientSpecs.imagesToAdd} nuevas), ${project.clientSpecs.tables} tablas.`,
-    `[Etapa 3] Comprobante 50%: ${project.paymentProofName || 'Registrado'} (Monto reportado: USD ${(
-      project.paymentAmountReported ?? project.deposit50
-    ).toFixed(2)}) | Validado: ${
+    `[Etapa 3] Comprobante 50%: ${project.paymentProofName || 'Registrado'} (Monto reportado: ${formatMoney(
+      project.paymentAmountReported ?? project.deposit50,
+      project.currency
+    )}) | Validado: ${
       project.paymentValidatedAt
         ? new Date(project.paymentValidatedAt).toLocaleString('es-BO')
         : project.paymentValidated
@@ -739,7 +794,7 @@ export async function generateProjectLogbookPdfBytes(
       color: st.status === 'approved' ? greenColor : inkColor,
     });
     y -= 11;
-    const subLine = `   Tarifa: USD ${st.customPrice.toFixed(2)} | Rondas: ${st.roundsUsed}/${
+    const subLine = `   Tarifa: ${formatMoney(st.customPrice, project.currency)} | Rondas: ${st.roundsUsed}/${
       st.maxRounds
     } | Aprobada: ${
       st.approvedAt ? new Date(st.approvedAt).toLocaleString('es-BO') : 'Pendiente'
