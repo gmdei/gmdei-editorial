@@ -2,6 +2,7 @@ import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import {
   CorrectionChannel,
   CurrencyCode,
+  DiscountType,
   EDITORIAL_STAGES_11,
   ENTRY_CONDITIONS_LADDER,
   EditorialProject,
@@ -28,6 +29,9 @@ export interface QuoteContractPayload {
   detectedTables: number;
   tableSpecifications: string;
   includeEbookFluidLayout?: boolean;
+  discountType?: DiscountType;
+  discountValue?: number;
+  discountReason?: string;
   correctionChannel: CorrectionChannel;
   currency?: CurrencyCode;
   pricing: PricingSettings;
@@ -46,6 +50,8 @@ export function calculateQuoteBreakdown(
     imagesToAdd,
     detectedTables,
     includeEbookFluidLayout,
+    discountType = 'none',
+    discountValue = 0,
     pricing,
     stagePrices,
   } = payload;
@@ -92,7 +98,7 @@ export function calculateQuoteBreakdown(
   }
 
   const minTotal = toCur(50);
-  const totalCost = Math.max(
+  const subtotalBeforeDiscount = Math.max(
     minTotal,
     Number(
       (
@@ -106,6 +112,21 @@ export function calculateQuoteBreakdown(
       ).toFixed(2)
     )
   );
+
+  const safeDiscountVal =
+    typeof discountValue === 'number' && Number.isFinite(discountValue) && discountValue > 0
+      ? discountValue
+      : 0;
+
+  let discountAmount = 0;
+  if (discountType === 'percent' && safeDiscountVal > 0) {
+    const pct = Math.min(100, safeDiscountVal);
+    discountAmount = Number((subtotalBeforeDiscount * (pct / 100)).toFixed(2));
+  } else if (discountType === 'amount' && safeDiscountVal > 0) {
+    discountAmount = Number(Math.min(subtotalBeforeDiscount, safeDiscountVal).toFixed(2));
+  }
+
+  const totalCost = Math.max(0, Number((subtotalBeforeDiscount - discountAmount).toFixed(2)));
   const deposit50 = Number((totalCost * 0.5).toFixed(2));
 
   return {
@@ -125,6 +146,10 @@ export function calculateQuoteBreakdown(
     imageInsertCost,
     tableCost,
     ebookFluidCost,
+    subtotalBeforeDiscount,
+    discountType,
+    discountValue: safeDiscountVal,
+    discountAmount,
     totalCost,
     deposit50,
   };
@@ -371,6 +396,22 @@ export async function generateContractPdfBytes(
     costRows.push([
       `Servicio adicional de maquetacion: eBook fluido EPUB/Kindle (${breakdown.ebookFluidPercent}% de diagramacion)`,
       formatMoney(breakdown.ebookFluidCost, cur),
+    ]);
+  }
+
+  if (breakdown.discountAmount > 0) {
+    const discountLabelSuffix =
+      breakdown.discountType === 'percent' ? ` (${breakdown.discountValue}%)` : '';
+    const reasonSuffix = payload.discountReason?.trim()
+      ? ` - ${payload.discountReason.trim().slice(0, 40)}`
+      : '';
+    costRows.push([
+      `Subtotal antes de descuento`,
+      formatMoney(breakdown.subtotalBeforeDiscount, cur),
+    ]);
+    costRows.push([
+      `Descuento / Rebaja aplicada${discountLabelSuffix}${reasonSuffix}`,
+      `- ${formatMoney(breakdown.discountAmount, cur)}`,
     ]);
   }
 
@@ -696,7 +737,13 @@ export async function generateProjectLogbookPdfBytes(
         ? 'WHATSAPP EXCLUSIVO (Email bloqueado)'
         : 'EMAIL EXCLUSIVO (WhatsApp bloqueado)'
     }`,
-    `Inversion Total: ${formatMoney(project.totalCost, project.currency)}  |  Anticipo 50%: ${formatMoney(
+    `Inversion Total: ${formatMoney(project.totalCost, project.currency)}${
+      project.discountAmountApplied && project.discountAmountApplied > 0
+        ? ` (Descuento aplicado: -${formatMoney(project.discountAmountApplied, project.currency)}${
+            project.discountReason ? ` - ${project.discountReason}` : ''
+          })`
+        : ''
+    }  |  Anticipo 50%: ${formatMoney(
       project.deposit50,
       project.currency
     )} (${project.paymentValidated ? 'VALIDADO' : 'PENDIENTE'})${

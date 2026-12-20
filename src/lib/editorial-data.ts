@@ -8,6 +8,8 @@ export type EntryConditionId =
 
 export type CorrectionChannel = 'whatsapp' | 'email';
 
+export type DiscountType = 'none' | 'percent' | 'amount';
+
 export type CurrencyCode = 'USD' | 'DOP' | 'EUR' | 'BOB' | 'MXN' | 'COP';
 
 export interface CurrencyDefinition {
@@ -290,6 +292,10 @@ export interface EditorialProject {
   correctionChannel: CorrectionChannel;
   currency: CurrencyCode;
   exchangeRate: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  discountReason?: string;
+  discountAmountApplied?: number;
   totalCost: number;
   deposit50: number;
   depositPaid: boolean;

@@ -4,6 +4,7 @@ import {
   CurrencyCode,
   DEFAULT_EXCHANGE_RATES,
   DEFAULT_PRICING_SETTINGS,
+  DiscountType,
   EDITORIAL_STAGES_11,
   ENTRY_CONDITIONS_LADDER,
   EditorialProject,
@@ -752,6 +753,10 @@ export async function saveOrUpdateProject(
             correction_channel: updated.correctionChannel,
             currency: updated.currency,
             exchange_rate: updated.exchangeRate,
+            discount_type: updated.discountType || 'none',
+            discount_value: updated.discountValue || 0,
+            discount_reason: updated.discountReason || '',
+            discount_amount_applied: updated.discountAmountApplied || 0,
             total_cost: updated.totalCost,
             deposit_50: updated.deposit50,
             deposit_paid: updated.depositPaid,
@@ -831,6 +836,10 @@ export async function createProjectPendingHumanReview(params: {
   correctionChannel: CorrectionChannel;
   currency: CurrencyCode;
   exchangeRate: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  discountReason?: string;
+  discountAmountApplied?: number;
   totalCost: number;
   deposit50: number;
 }): Promise<{ project: EditorialProject; session: AuthSessionUser }> {
@@ -907,6 +916,10 @@ export async function createProjectPendingHumanReview(params: {
     correctionChannel: params.correctionChannel,
     currency: params.currency,
     exchangeRate: params.exchangeRate,
+    discountType: params.discountType || 'none',
+    discountValue: params.discountValue || 0,
+    discountReason: params.discountReason || '',
+    discountAmountApplied: params.discountAmountApplied || 0,
     totalCost: params.totalCost,
     deposit50: params.deposit50,
     depositPaid: false,
@@ -982,6 +995,10 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
   correctionChannel: CorrectionChannel;
   currency: CurrencyCode;
   exchangeRate: number;
+  discountType?: DiscountType;
+  discountValue?: number;
+  discountReason?: string;
+  discountAmountApplied?: number;
   totalCost: number;
   deposit50: number;
   paymentAmountReported: number;
@@ -1076,6 +1093,10 @@ export async function registerClientAndCreateProjectAfterPayment(params: {
     correctionChannel: params.correctionChannel,
     currency: params.currency,
     exchangeRate: params.exchangeRate,
+    discountType: params.discountType || 'none',
+    discountValue: params.discountValue || 0,
+    discountReason: params.discountReason || '',
+    discountAmountApplied: params.discountAmountApplied || 0,
     totalCost: params.totalCost,
     deposit50: params.deposit50,
     depositPaid: false,

@@ -6,6 +6,7 @@ import {
   CorrectionChannel,
   CurrencyCode,
   DEFAULT_PRICING_SETTINGS,
+  DiscountType,
   ENTRY_CONDITIONS_LADDER,
   EntryConditionId,
   PricingSettings,
@@ -67,6 +68,11 @@ export default function DynamicQuoter() {
   const [detectedTables, setDetectedTables] = useState<number>(0);
   const [tableSpecifications, setTableSpecifications] = useState<string>('');
   const [includeEbookFluidLayout, setIncludeEbookFluidLayout] = useState<boolean>(false);
+
+  // Descuento / Rebaja opcional (% o monto directo en moneda seleccionada)
+  const [discountType, setDiscountType] = useState<DiscountType>('none');
+  const [discountValue, setDiscountValue] = useState<string>('');
+  const [discountReason, setDiscountReason] = useState<string>('');
 
   // ETAPA 1 -> Confirmación obligatoria de coincidencia (specs_match) + formulario manual ante discrepancia (client_specs)
   const [specsAgreement, setSpecsAgreement] = useState<'pending' | 'agree' | 'disagree'>('pending');
@@ -304,6 +310,8 @@ export default function DynamicQuoter() {
 
   const activeSpecs = specsAgreement === 'disagree' ? clientSpecsSnapshot : detectedSpecsSnapshot;
 
+  const parsedDiscountValue = Math.max(0, Number(discountValue.replace(',', '.')) || 0);
+
   const breakdown = calculateQuoteBreakdown({
     clientName: clientName || 'Autor gmDEI',
     clientEmail: clientEmail || 'autor@ejemplo.com',
@@ -318,6 +326,9 @@ export default function DynamicQuoter() {
     detectedTables: activeSpecs.tables,
     tableSpecifications: activeSpecs.tableSpecifications,
     includeEbookFluidLayout,
+    discountType,
+    discountValue: parsedDiscountValue,
+    discountReason,
     correctionChannel: correctionChannel || 'whatsapp',
     currency: selectedCurrency,
     pricing,
@@ -424,6 +435,9 @@ export default function DynamicQuoter() {
         detectedTables: activeSpecs.tables,
         tableSpecifications: activeSpecs.tableSpecifications,
         includeEbookFluidLayout,
+        discountType,
+        discountValue: parsedDiscountValue,
+        discountReason,
         correctionChannel: correctionChannel || 'whatsapp',
         currency: selectedCurrency,
         pricing,
@@ -466,6 +480,10 @@ export default function DynamicQuoter() {
         correctionChannel: correctionChannel || 'whatsapp',
         currency: selectedCurrency,
         exchangeRate: breakdown.exchangeRate,
+        discountType,
+        discountValue: parsedDiscountValue,
+        discountReason,
+        discountAmountApplied: breakdown.discountAmount,
         totalCost: breakdown.totalCost,
         deposit50: breakdown.deposit50,
       });
@@ -544,6 +562,10 @@ export default function DynamicQuoter() {
         correctionChannel,
         currency: selectedCurrency,
         exchangeRate: breakdown.exchangeRate,
+        discountType,
+        discountValue: parsedDiscountValue,
+        discountReason,
+        discountAmountApplied: breakdown.discountAmount,
         totalCost: breakdown.totalCost,
         deposit50: breakdown.deposit50,
         paymentAmountReported: parsedReportedAmount,
@@ -1818,6 +1840,141 @@ export default function DynamicQuoter() {
                     <span className="font-bold">
                       {formatMoney(breakdown.ebookFluidCost, selectedCurrency)}
                     </span>
+                  </div>
+                )}
+
+                {/* CAMPO DE DESCUENTO / REBAJA (% O DINERO) */}
+                <div className="mt-3 rounded-2xl border border-[#DCE4E4] bg-[#F8FAFC] p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#07517A]">
+                      Descuento / Rebaja (Opcional)
+                    </span>
+                    {discountType !== 'none' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDiscountType('none');
+                          setDiscountValue('');
+                          setDiscountReason('');
+                          setPdfBlobUrl('');
+                        }}
+                        className="text-[11px] font-bold text-[#E93416] hover:underline"
+                      >
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountType('none');
+                        setDiscountValue('');
+                        setPdfBlobUrl('');
+                      }}
+                      className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
+                        discountType === 'none'
+                          ? 'bg-[#07517A] text-white'
+                          : 'border border-[#DCE4E4] bg-white text-[#526C7A]'
+                      }`}
+                    >
+                      Sin desc.
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountType('percent');
+                        setPdfBlobUrl('');
+                      }}
+                      className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
+                        discountType === 'percent'
+                          ? 'bg-[#28765A] text-white'
+                          : 'border border-[#DCE4E4] bg-white text-[#07517A]'
+                      }`}
+                    >
+                      Porcentaje (%)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDiscountType('amount');
+                        setPdfBlobUrl('');
+                      }}
+                      className={`rounded-lg py-1.5 text-[11px] font-bold transition ${
+                        discountType === 'amount'
+                          ? 'bg-[#28765A] text-white'
+                          : 'border border-[#DCE4E4] bg-white text-[#07517A]'
+                      }`}
+                    >
+                      Dinero ({selectedCurrency})
+                    </button>
+                  </div>
+
+                  {discountType !== 'none' && (
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-1">
+                      <div>
+                        <label
+                          htmlFor="quoteDiscountValue"
+                          className="block text-[10px] font-bold text-[#526C7A]"
+                        >
+                          {discountType === 'percent'
+                            ? 'Porcentaje de descuento (%)'
+                            : `Monto a rebajar (${selectedCurrency})`}
+                        </label>
+                        <input
+                          id="quoteDiscountValue"
+                          type="number"
+                          min="0"
+                          max={discountType === 'percent' ? 100 : undefined}
+                          step={discountType === 'percent' ? '1' : '0.01'}
+                          value={discountValue}
+                          onChange={(e) => {
+                            setDiscountValue(e.target.value);
+                            setPdfBlobUrl('');
+                          }}
+                          placeholder={discountType === 'percent' ? 'Ej. 10' : 'Ej. 2500'}
+                          className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 font-mono text-xs font-bold text-[#1E634B]"
+                        />
+                      </div>
+                      <div>
+                        <label
+                          htmlFor="quoteDiscountReason"
+                          className="block text-[10px] font-bold text-[#526C7A]"
+                        >
+                          Motivo / Nota (opcional)
+                        </label>
+                        <input
+                          id="quoteDiscountReason"
+                          type="text"
+                          value={discountReason}
+                          onChange={(e) => {
+                            setDiscountReason(e.target.value);
+                            setPdfBlobUrl('');
+                          }}
+                          placeholder="Ej. Cortesía / Pronto pago"
+                          className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {breakdown.discountAmount > 0 && (
+                  <div className="space-y-1 pt-1 text-xs">
+                    <div className="flex justify-between text-[#526C7A]">
+                      <span>Subtotal antes de descuento</span>
+                      <span className="line-through">
+                        {formatMoney(breakdown.subtotalBeforeDiscount, selectedCurrency)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between font-bold text-[#1E634B]">
+                      <span>
+                        Descuento aplicado
+                        {discountType === 'percent' ? ` (${breakdown.discountValue} %)` : ''}
+                      </span>
+                      <span>- {formatMoney(breakdown.discountAmount, selectedCurrency)}</span>
+                    </div>
                   </div>
                 )}
 

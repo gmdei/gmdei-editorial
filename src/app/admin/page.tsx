@@ -5,6 +5,7 @@ import Link from 'next/link';
 import {
   CurrencyCode,
   DEFAULT_PRICING_SETTINGS,
+  DiscountType,
   EDITORIAL_STAGES_11,
   EditorialProject,
   PricingSettings,
@@ -76,6 +77,10 @@ export default function AdminDashboardPage() {
   const [feedbackMsg, setFeedbackMsg] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
 
+  // Descuento editable por proyecto en /admin
+  const [adminDiscountType, setAdminDiscountType] = useState<DiscountType>('none');
+  const [adminDiscountValue, setAdminDiscountValue] = useState<string>('');
+  const [adminDiscountReason, setAdminDiscountReason] = useState<string>('');
   // Campos de envío por etapa (bidireccional Admin -> Cliente)
   const [stageUrlInputs, setStageUrlInputs] = useState<Record<number, string>>({});
   const [stageNoteInputs, setStageNoteInputs] = useState<Record<number, string>>({});
@@ -94,6 +99,9 @@ export default function AdminDashboardPage() {
     if (list.length > 0 && !selectedProjectId) {
       setSelectedProjectId(list[0].id);
       setExpandedStageId(list[0].currentStage || 1);
+      setAdminDiscountType(list[0].discountType || 'none');
+      setAdminDiscountValue(list[0].discountValue ? String(list[0].discountValue) : '');
+      setAdminDiscountReason(list[0].discountReason || '');
     }
   };
 
@@ -576,6 +584,47 @@ export default function AdminDashboardPage() {
     setFeedbackMsg('✓ Ronda extra acreditada directamente al proyecto.');
   };
 
+  // Aplicar descuento (% o monto) al proyecto seleccionado en /admin
+  const handleApplyProjectDiscount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProject) return;
+    const rawVal = Math.max(0, Number(adminDiscountValue.replace(',', '.')) || 0);
+    const baseStagesSum = selectedProject.stages.reduce((acc, s) => acc + s.customPrice, 0);
+    const currentGross =
+      baseStagesSum > 0
+        ? baseStagesSum
+        : selectedProject.totalCost + (selectedProject.discountAmountApplied || 0);
+
+    let applied = 0;
+    if (adminDiscountType === 'percent' && rawVal > 0) {
+      applied = Number((currentGross * (Math.min(100, rawVal) / 100)).toFixed(2));
+    } else if (adminDiscountType === 'amount' && rawVal > 0) {
+      applied = Number(Math.min(currentGross, rawVal).toFixed(2));
+    }
+
+    const finalTotal = Math.max(0, Number((currentGross - applied).toFixed(2)));
+    const finalDeposit50 = Number((finalTotal * 0.5).toFixed(2));
+
+    await updateSelectedProject((p) => ({
+      ...p,
+      discountType: applied > 0 ? adminDiscountType : 'none',
+      discountValue: applied > 0 ? rawVal : 0,
+      discountReason: applied > 0 ? adminDiscountReason.trim() : '',
+      discountAmountApplied: applied,
+      totalCost: finalTotal,
+      deposit50: finalDeposit50,
+    }));
+
+    setFeedbackMsg(
+      applied > 0
+        ? `✓ Descuento de ${formatMoney(applied, selectedProject.currency)} aplicado. Nuevo total: ${formatMoney(
+            finalTotal,
+            selectedProject.currency
+          )}.`
+        : '✓ Descuento eliminado y total del proyecto restaurado.'
+    );
+  };
+
   // Cambiar moneda de un proyecto existente (recalcula todos sus montos con la tasa configurada)
   const handleChangeProjectCurrency = async (newCurrency: CurrencyCode) => {
     if (!selectedProject || selectedProject.currency === newCurrency) return;
@@ -588,6 +637,14 @@ export default function AdminDashboardPage() {
       ...p,
       currency: newCurrency,
       exchangeRate: newRate,
+      discountValue:
+        p.discountType === 'amount' && typeof p.discountValue === 'number'
+          ? convertAmount(p.discountValue)
+          : p.discountValue,
+      discountAmountApplied:
+        typeof p.discountAmountApplied === 'number'
+          ? convertAmount(p.discountAmountApplied)
+          : p.discountAmountApplied,
       totalCost: convertAmount(p.totalCost),
       deposit50: convertAmount(p.deposit50),
       paymentAmountReported:
@@ -632,6 +689,9 @@ export default function AdminDashboardPage() {
       detectedTables: selectedProject.detectedTables,
       tableSpecifications: selectedProject.tableSpecifications,
       includeEbookFluidLayout: Boolean(selectedProject.includeEbookFluidLayout),
+      discountType: selectedProject.discountType || 'none',
+      discountValue: selectedProject.discountValue || 0,
+      discountReason: selectedProject.discountReason || '',
       correctionChannel: selectedProject.correctionChannel,
       currency: selectedProject.currency,
       pricing,
@@ -995,7 +1055,14 @@ export default function AdminDashboardPage() {
                   onChange={(e) => {
                     const nextProj = projects.find((p) => p.id === e.target.value);
                     setSelectedProjectId(e.target.value);
-                    if (nextProj) setExpandedStageId(nextProj.currentStage || 1);
+                    if (nextProj) {
+                      setExpandedStageId(nextProj.currentStage || 1);
+                      setAdminDiscountType(nextProj.discountType || 'none');
+                      setAdminDiscountValue(
+                        nextProj.discountValue ? String(nextProj.discountValue) : ''
+                      );
+                      setAdminDiscountReason(nextProj.discountReason || '');
+                    }
                   }}
                   className="rounded-xl border border-[#07517A] bg-[#F7F4EE] px-3.5 py-2.5 text-xs font-bold text-[#07517A]"
                 >
@@ -1054,6 +1121,87 @@ export default function AdminDashboardPage() {
                 </button>
               </div>
             </div>
+
+            {/* DESCUENTO / REBAJA ESPECIAL DEL PROYECTO (% O DINERO) */}
+            <form
+              onSubmit={handleApplyProjectDiscount}
+              className="flex flex-wrap items-end gap-3 rounded-2xl border border-[#28765A]/30 bg-[#F4FAF7] p-4"
+            >
+              <div>
+                <label
+                  htmlFor="adminDiscountType"
+                  className="block text-[11px] font-bold uppercase text-[#1E634B]"
+                >
+                  Descuento / Rebaja en este proyecto:
+                </label>
+                <select
+                  id="adminDiscountType"
+                  value={adminDiscountType}
+                  onChange={(e) => setAdminDiscountType(e.target.value as DiscountType)}
+                  className="mt-1 rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs font-bold text-[#07517A]"
+                >
+                  <option value="none">Sin descuento</option>
+                  <option value="percent">Porcentaje (%)</option>
+                  <option value="amount">Monto fijo ({selectedProject.currency})</option>
+                </select>
+              </div>
+
+              {adminDiscountType !== 'none' && (
+                <>
+                  <div>
+                    <label
+                      htmlFor="adminDiscountValue"
+                      className="block text-[11px] font-bold text-[#07517A]"
+                    >
+                      {adminDiscountType === 'percent'
+                        ? 'Porcentaje (%)'
+                        : `Monto (${selectedProject.currency})`}
+                    </label>
+                    <input
+                      id="adminDiscountValue"
+                      type="number"
+                      min="0"
+                      max={adminDiscountType === 'percent' ? 100 : undefined}
+                      step={adminDiscountType === 'percent' ? '1' : '0.01'}
+                      value={adminDiscountValue}
+                      onChange={(e) => setAdminDiscountValue(e.target.value)}
+                      placeholder={adminDiscountType === 'percent' ? '10' : '2500'}
+                      className="mt-1 w-28 rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-xs font-bold text-[#1E634B]"
+                    />
+                  </div>
+                  <div className="flex-1 min-w-[180px]">
+                    <label
+                      htmlFor="adminDiscountReason"
+                      className="block text-[11px] font-bold text-[#07517A]"
+                    >
+                      Motivo de la rebaja (opcional)
+                    </label>
+                    <input
+                      id="adminDiscountReason"
+                      type="text"
+                      value={adminDiscountReason}
+                      onChange={(e) => setAdminDiscountReason(e.target.value)}
+                      placeholder="Ej. Descuento autora / pronto pago"
+                      className="mt-1 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-xs"
+                    />
+                  </div>
+                </>
+              )}
+
+              <button
+                type="submit"
+                className="min-h-[38px] rounded-xl bg-[#28765A] px-4 py-2 text-xs font-bold text-white hover:bg-[#1e634b]"
+              >
+                Aplicar Descuento
+              </button>
+
+              {selectedProject.discountAmountApplied && selectedProject.discountAmountApplied > 0 ? (
+                <span className="rounded-lg bg-white px-3 py-2 text-xs font-bold text-[#1E634B] border border-[#28765A]/30">
+                  Rebaja activa: -{' '}
+                  {formatMoney(selectedProject.discountAmountApplied, selectedProject.currency)}
+                </span>
+              ) : null}
+            </form>
 
             {/* ALERTA DESTACADA EN /ADMIN SI HAY DISCREPANCIA EN ETAPA 1/2 (pending_human_review) */}
             {(!selectedProject.specsMatch ||
