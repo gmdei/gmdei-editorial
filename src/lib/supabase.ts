@@ -896,6 +896,8 @@ export async function saveOrUpdateProject(
             payment_submitted_at: updated.paymentSubmittedAt || null,
             payment_validated: updated.paymentValidated,
             payment_validated_at: updated.paymentValidatedAt || null,
+            payment_rejected_at: updated.paymentRejectedAt || null,
+            payment_rejection_reason: updated.paymentRejectionReason || '',
             signature_data_url: updated.signatureDataUrl,
             signed_at: updated.signedAt || null,
             current_stage: updated.currentStage,
@@ -1617,6 +1619,159 @@ export async function saveEmittedQuoteProject(params: {
   });
 
   return saveOrUpdateProject(quoteProject, [auditEntry]);
+}
+
+/**
+ * Construye el enlace absoluto a la pantalla móvil de validación de transferencia
+ * (/admin/validar-pago/?codigo=XXX#PAYLOAD) para enviarlo directo al WhatsApp del administrador.
+ */
+export function buildAdminPaymentReviewUrl(params: {
+  projectCode: string;
+  clientName: string;
+  clientPhone: string;
+  clientEmail: string;
+  bookTitle: string;
+  currency: CurrencyCode;
+  deposit50: number;
+  amountReported: number;
+  proofUrl: string;
+  proofName: string;
+}): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://gmdei.github.io';
+  const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
+  const cleanBase = `${origin}${basePath}/admin/validar-pago/`;
+
+  // Solo embebemos URL de imagen si es un enlace HTTP(S) corto (ej. Supabase Storage),
+  // manteniendo el enlace de WhatsApp compacto y 100% clicable.
+  const compactMeta = {
+    code: params.projectCode,
+    cn: params.clientName,
+    cp: params.clientPhone,
+    ce: params.clientEmail,
+    bt: params.bookTitle,
+    cur: params.currency,
+    dep: params.deposit50,
+    rep: params.amountReported,
+    pn: params.proofName,
+    pu: params.proofUrl.startsWith('http') ? params.proofUrl : '',
+  };
+
+  let hashPart = '';
+  try {
+    if (typeof window !== 'undefined') {
+      hashPart = `#${btoa(encodeURIComponent(JSON.stringify(compactMeta)))}`;
+    }
+  } catch {
+    hashPart = '';
+  }
+
+  return `${cleanBase}?codigo=${encodeURIComponent(params.projectCode)}${hashPart}`;
+}
+
+/**
+ * Busca un proyecto por código consultando Supabase (en la nube) primero y luego localStorage.
+ * Permite al administrador abrir el link desde cualquier celular y ver el comprobante real.
+ */
+export async function fetchProjectByCode(code: string): Promise<EditorialProject | null> {
+  const cleanCode = code.trim().toUpperCase();
+  if (!cleanCode) return null;
+
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('projects')
+        .select('*')
+        .ilike('code', cleanCode)
+        .single();
+      if (!error && data) {
+        const mapped = normalizeProject({
+          id: data.id,
+          code: data.code,
+          clientId: data.client_id || '',
+          clientName: data.client_name,
+          clientEmail: data.client_email,
+          clientPhone: data.client_phone,
+          bookTitle: data.book_title,
+          bookSize: data.book_size,
+          entryCondition: data.entry_condition,
+          entryLevelBadge: data.entry_level_badge,
+          detectedPages: data.detected_pages,
+          detectedImages: data.detected_images,
+          wantsImageEditing: data.wants_image_editing,
+          imagesToAdd: data.images_to_add,
+          detectedTables: data.detected_tables,
+          tableSpecifications: data.table_specifications || '',
+          includeEbookFluidLayout: Boolean(data.include_ebook_fluid_layout),
+          detectedSpecs: data.detected_specs,
+          clientSpecs: data.client_specs,
+          specsMatch: data.specs_match,
+          projectStatus: data.project_status,
+          correctionChannel: data.correction_channel,
+          currency: (data.currency as CurrencyCode) || 'USD',
+          exchangeRate: Number(data.exchange_rate) || 1,
+          discountType: data.discount_type || 'none',
+          discountValue: Number(data.discount_value) || 0,
+          discountReason: data.discount_reason || '',
+          discountAmountApplied: Number(data.discount_amount_applied) || 0,
+          totalCost: Number(data.total_cost) || 0,
+          deposit50: Number(data.deposit_50) || 0,
+          depositPaid: Boolean(data.deposit_paid),
+          balancePaid: Boolean(data.balance_paid),
+          paymentAmountReported: Number(data.payment_amount_reported) || 0,
+          paymentProofUrl: data.payment_proof_url || '',
+          paymentProofName: data.payment_proof_name || '',
+          paymentSubmittedAt: data.payment_submitted_at || undefined,
+          paymentValidated: Boolean(data.payment_validated),
+          paymentValidatedAt: data.payment_validated_at || undefined,
+          paymentRejectedAt: data.payment_rejected_at || undefined,
+          paymentRejectionReason: data.payment_rejection_reason || '',
+          signatureDataUrl: data.signature_data_url || '',
+          signedAt: data.signed_at || '',
+          currentStage: data.current_stage || 3,
+          digitacionJpgChancesLeft: data.digitacion_jpg_chances_left ?? 6,
+          digitacionJpgChancesMax: 6,
+          generalDiagramChancesLeft: data.general_diagram_chances_left ?? 3,
+          generalDiagramChancesMax: 3,
+          printedSamplesLeft: data.printed_samples_left ?? 3,
+          printedSamplesMax: 3,
+          printedSamplesDelivered: data.printed_samples_delivered ?? 0,
+          stage4FileUrl: data.stage4_file_url || '',
+          stage4FileName: data.stage4_file_name || '',
+          stage4Corrections: data.stage4_corrections || [],
+          stage5ApprovedAt: data.stage5_approved_at || undefined,
+          coverApproved: Boolean(data.cover_approved),
+          coverPreviewUrl: data.cover_preview_url || '/assets/portada-1.jpg',
+          flipbookUrl: data.flipbook_url || '',
+          proofPdfUrl: data.proof_pdf_url || '',
+          finalFilesUrl: data.final_files_url || '/ATENEO_OCOENO_FINAL.pdf',
+          isbnCode: data.isbn_code || '',
+          stage10UppercaseApproval: data.stage10_uppercase_approval || '',
+          stage10ApprovedAt: data.stage10_approved_at || undefined,
+          finalLogbookGeneratedAt: data.final_logbook_generated_at || undefined,
+          budgetedHours: Number(data.budgeted_hours) || 16,
+          workedSeconds: Number(data.worked_seconds) || 0,
+          workSessions: data.work_sessions || [],
+          estimatedStartDate: data.estimated_start_date || '',
+          estimatedDeliveryDate: data.estimated_delivery_date || '',
+          stages: data.stages_state || [],
+          addendums: data.extra_addendums || [],
+          logs: [],
+          auditLogs: [],
+          createdAt: data.created_at,
+          updatedAt: data.updated_at,
+        });
+        return mapped;
+      }
+    } catch {
+      // Fallback a localStorage
+    }
+  }
+
+  const localList = getLocalProjects();
+  return localList.find((p) => p.code.toUpperCase() === cleanCode) || null;
 }
 
 /**

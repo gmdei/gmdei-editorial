@@ -20,6 +20,7 @@ import {
 import {
   AuthSessionUser,
   authenticateUser,
+  buildAdminPaymentReviewUrl,
   createAuditLogEntry,
   fetchPricingSettings,
   getActiveProjectsCalendarWindows,
@@ -380,19 +381,37 @@ export default function MiProyectoPage() {
           paymentProofUrl: uploaded.url,
           paymentProofName: uploaded.fileName,
           paymentSubmittedAt: nowIso,
+          paymentRejectedAt: undefined,
+          paymentRejectionReason: '',
           stages: updatedStages,
         },
         [auditEntry]
       );
       setProject(saved);
 
+      const reviewLink = buildAdminPaymentReviewUrl({
+        projectCode: saved.code,
+        clientName: saved.clientName,
+        clientPhone: saved.clientPhone,
+        clientEmail: saved.clientEmail,
+        bookTitle: saved.bookTitle,
+        currency: saved.currency,
+        deposit50: saved.deposit50,
+        amountReported: parsedAmt,
+        proofUrl: uploaded.url,
+        proofName: uploaded.fileName,
+      });
+
       const waMsg = [
-        `📘 *CONFIRMACIÓN DE DEPÓSITO 50 % — gmDEI EDITORIAL*`,
+        `📘 *NUEVO COMPROBANTE DE TRANSFERENCIA 50 % — gmDEI EDITORIAL*`,
         `• Código: ${saved.code}`,
-        `• Autor: ${saved.clientName} (${saved.clientPhone} / ${saved.clientEmail})`,
+        `• Autor: ${saved.clientName} (${saved.clientPhone})`,
         `• Libro: "${saved.bookTitle}"`,
-        `• Monto 50 % exacto: ${formatMoney(saved.deposit50, saved.currency)}`,
-        `• Comprobante: ${uploaded.fileName}`,
+        `• Monto 50 % transferido: ${formatMoney(saved.deposit50, saved.currency)}`,
+        `• Archivo: ${uploaded.fileName}`,
+        ``,
+        `🔎 *Ver imagen y APROBAR o NEGAR ingreso al banco:*`,
+        reviewLink,
       ].join('\n');
       window.open(
         `https://wa.me/${(latestPricing.whatsapp_official || pricing.whatsapp_official).replace(
@@ -1393,10 +1412,10 @@ export default function MiProyectoPage() {
                     </div>
                   )}
 
-                  {/* ETAPA 3: PENDIENTE DE PAGO O PENDIENTE DE VALIDACIÓN ADMIN */}
+                  {/* ETAPA 3: PENDIENTE DE PAGO, RECHAZADO O PENDIENTE DE VALIDACIÓN ADMIN */}
                   {stageDef.id === 3 && !project.paymentValidated && (
                     <div className="mt-6 rounded-2xl border-2 border-amber-300 bg-amber-50/70 p-5 space-y-4">
-                      {project.paymentSubmittedAt ? (
+                      {project.paymentSubmittedAt && !project.paymentRejectedAt ? (
                         <div>
                           <h3 className="font-editorial text-lg font-bold text-[#07517A]">
                             Transferencia del 50 % ({formatMoney(project.deposit50, project.currency)}
@@ -1411,9 +1430,30 @@ export default function MiProyectoPage() {
                         </div>
                       ) : (
                         <form onSubmit={handleSubmitStage3ProofFromPortal} className="space-y-3">
+                          {project.paymentRejectionReason && (
+                            <div
+                              role="alert"
+                              className="rounded-xl border-2 border-[#E93416] bg-[#FFF5F2] p-3.5 text-xs text-[#A23A1F]"
+                            >
+                              <p className="font-bold">
+                                ✕ Tu comprobante anterior no pudo ser validado en banco:
+                              </p>
+                              <p className="mt-1">{project.paymentRejectionReason}</p>
+                              <p className="mt-1 font-semibold">
+                                Por favor adjunta nuevamente una imagen clara de la transferencia.
+                              </p>
+                            </div>
+                          )}
                           <h3 className="font-editorial text-lg font-bold text-[#07517A]">
-                            ¡Etapa 2 aprobada! Registra tu depósito estricto del 50 % (
-                            {formatMoney(project.deposit50, project.currency)})
+                            {project.paymentRejectionReason
+                              ? `Reenviar comprobante del 50 % (${formatMoney(
+                                  project.deposit50,
+                                  project.currency
+                                )})`
+                              : `Registra tu depósito estricto del 50 % (${formatMoney(
+                                  project.deposit50,
+                                  project.currency
+                                )})`}
                           </h3>
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                             <div>

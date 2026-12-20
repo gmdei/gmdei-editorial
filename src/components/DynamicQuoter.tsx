@@ -18,6 +18,7 @@ import {
 import { analyzeEditorialFile, FileAnalysisResult } from '@/lib/file-analyzer';
 import { calculateQuoteBreakdown, generateContractPdfBytes } from '@/lib/pdf-contract';
 import {
+  buildAdminPaymentReviewUrl,
   createProjectPendingHumanReview,
   fetchPricingSettings,
   getActiveProjectsCalendarWindows,
@@ -647,26 +648,38 @@ export default function DynamicQuoter() {
         signatureDataUrl: signatureStampedUrl,
       });
 
-      const receiptLinkText = uploaded.url.startsWith('http')
-        ? uploaded.url
-        : `Archivo adjunto en expediente gmDEI (${uploaded.fileName})`;
+      const reviewLink = buildAdminPaymentReviewUrl({
+        projectCode: project.code,
+        clientName: project.clientName,
+        clientPhone: project.clientPhone,
+        clientEmail: project.clientEmail,
+        bookTitle: project.bookTitle,
+        currency: project.currency,
+        deposit50: project.deposit50,
+        amountReported: parsedReportedAmount,
+        proofUrl: uploaded.url,
+        proofName: uploaded.fileName,
+      });
 
       const waMessage = [
-        `📘 *CONFIRMACIÓN DE DEPÓSITO 50 % — gmDEI EDITORIAL*`,
-        `• Código de proyecto: ${project.code}`,
+        `📘 *NUEVO COMPROBANTE DE TRANSFERENCIA 50 % — gmDEI EDITORIAL*`,
+        `• Código: ${project.code}`,
         `• Autor: ${project.clientName}`,
         `• Teléfono: ${project.clientPhone}`,
-        `• Correo: ${project.clientEmail}`,
-        `• Título del libro: "${project.bookTitle}"`,
-        `• Moneda de cotización: ${project.currency} (${breakdown.currencyDef.name})`,
-        `• Monto exacto 50 % transferido: ${formatMoney(project.deposit50, project.currency)}`,
-        `• Canal único elegido: ${project.correctionChannel.toUpperCase()}`,
-        `• Comprobante: ${receiptLinkText}`,
+        `• Libro: "${project.bookTitle}"`,
+        `• Monto 50 % transferido: ${formatMoney(project.deposit50, project.currency)}`,
+        `• Archivo: ${uploaded.fileName}`,
+        ``,
+        `🔎 *Ver imagen y APROBAR o NEGAR ingreso al banco:*`,
+        reviewLink,
       ].join('\n');
 
       const waUrl = `https://wa.me/${(
         latestPricing.whatsapp_official || pricing.whatsapp_official
       ).replace(/\D/g, '')}?text=${encodeURIComponent(waMessage)}`;
+
+      // Abrir WhatsApp hacia el administrador automáticamente (y ofrecer botón directo en el modal)
+      window.open(waUrl, '_blank', 'noopener,noreferrer');
 
       setResultModal({
         mode: 'payment_validation',

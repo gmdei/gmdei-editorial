@@ -129,6 +129,8 @@ create table if not exists public.projects (
   payment_submitted_at timestamptz,
   payment_validated boolean not null default false,
   payment_validated_at timestamptz,
+  payment_rejected_at timestamptz,
+  payment_rejection_reason text default '',
   signature_data_url text,
   signed_at timestamptz,
   current_stage int not null default 1 check (current_stage between 1 and 11),

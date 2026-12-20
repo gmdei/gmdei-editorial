@@ -1837,14 +1837,26 @@ export default function AdminDashboardPage() {
                                   )}
 
                                   {!selectedProject.paymentValidated && (
-                                    <button
-                                      type="button"
-                                      onClick={handleValidateStage3Payment}
-                                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#28765A] px-4 py-2 text-xs font-bold text-white hover:bg-[#1e634b]"
-                                    >
-                                      <FileCheck2 className="h-4 w-4" aria-hidden="true" />
-                                      Validar Transferencia 50 % y Aprobar Etapa 3 →
-                                    </button>
+                                    <div className="flex flex-wrap items-center gap-2.5">
+                                      <button
+                                        type="button"
+                                        onClick={handleValidateStage3Payment}
+                                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-[#28765A] px-4 py-2 text-xs font-bold text-white hover:bg-[#1e634b]"
+                                      >
+                                        <FileCheck2 className="h-4 w-4" aria-hidden="true" />
+                                        Aprobar Transferencia 50 % →
+                                      </button>
+
+                                      <Link
+                                        href={`/admin/validar-pago?codigo=${encodeURIComponent(
+                                          selectedProject.code
+                                        )}`}
+                                        className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#07517A] bg-white px-3.5 py-2 text-xs font-bold text-[#07517A] hover:bg-[#07517A] hover:text-white"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                                        Abrir Pantalla Móvil (Aprobar / Negar)
+                                      </Link>
+                                    </div>
                                   )}
                                 </div>
                               )}

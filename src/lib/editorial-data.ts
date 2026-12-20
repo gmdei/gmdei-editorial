@@ -319,6 +319,8 @@ export interface EditorialProject {
   paymentSubmittedAt?: string;
   paymentValidated: boolean;
   paymentValidatedAt?: string;
+  paymentRejectedAt?: string;
+  paymentRejectionReason?: string;
   signatureDataUrl: string;
   signedAt: string;
   currentStage: number;
