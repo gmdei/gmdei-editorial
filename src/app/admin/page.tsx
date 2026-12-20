@@ -69,6 +69,7 @@ export default function AdminDashboardPage() {
 
   // Datos Administrativos
   const [pricing, setPricing] = useState<PricingSettings>(DEFAULT_PRICING_SETTINGS);
+  const [tarifarioCurrency, setTarifarioCurrency] = useState<CurrencyCode>('DOP');
   const [projects, setProjects] = useState<EditorialProject[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>('');
   const [expandedStageId, setExpandedStageId] = useState<number>(4);
@@ -85,6 +86,9 @@ export default function AdminDashboardPage() {
   const loadAdminData = async () => {
     const currentPricing = await fetchPricingSettings();
     setPricing(currentPricing);
+    if (currentPricing.default_currency) {
+      setTarifarioCurrency(currentPricing.default_currency);
+    }
     const list = getLocalProjects();
     setProjects(list);
     if (list.length > 0 && !selectedProjectId) {
@@ -782,6 +786,68 @@ export default function AdminDashboardPage() {
   const pendingPaymentCount = projects.filter(
     (p) => p.projectStatus === 'pending_payment_validation' && !p.paymentValidated
   ).length;
+
+  // Helpers para editar el Tarifario Global directamente en la moneda elegida (DOP, USD, EUR, etc.)
+  const tarifarioRate = getExchangeRateForCurrency(tarifarioCurrency, pricing.exchange_rates);
+  const toTarifarioDisplay = (usdAmount: number) =>
+    Number((usdAmount * tarifarioRate).toFixed(2));
+  const updatePricingFromTarifarioCurrency = (
+    field: keyof Pick<
+      PricingSettings,
+      | 'base_rate_per_page'
+      | 'surcharge_word_ready'
+      | 'surcharge_pdf_conversion'
+      | 'surcharge_jpg_numbered'
+      | 'surcharge_loose_files'
+      | 'surcharge_jpg_unorganized'
+      | 'surcharge_manuscript'
+      | 'image_edit_cost'
+      | 'image_insert_cost'
+      | 'table_layout_cost'
+      | 'extra_round_cost'
+      | 'extra_printed_sample_cost'
+    >,
+    valueInSelectedCurrency: number
+  ) => {
+    const safeVal = Number.isFinite(valueInSelectedCurrency)
+      ? Math.max(0, valueInSelectedCurrency)
+      : 0;
+    const usdEquivalent = Number((safeVal / (tarifarioRate || 1)).toFixed(6));
+    setPricing((prev) => ({ ...prev, [field]: usdEquivalent }));
+  };
+
+  const tarifarioFields: Array<{
+    key: keyof Pick<
+      PricingSettings,
+      | 'base_rate_per_page'
+      | 'surcharge_word_ready'
+      | 'surcharge_pdf_conversion'
+      | 'surcharge_jpg_numbered'
+      | 'surcharge_loose_files'
+      | 'surcharge_jpg_unorganized'
+      | 'surcharge_manuscript'
+      | 'image_edit_cost'
+      | 'image_insert_cost'
+      | 'table_layout_cost'
+      | 'extra_round_cost'
+      | 'extra_printed_sample_cost'
+    >;
+    label: string;
+    highlight?: boolean;
+  }> = [
+    { key: 'base_rate_per_page', label: 'Tarifa base por página' },
+    { key: 'surcharge_word_ready', label: '+4 Word listo' },
+    { key: 'surcharge_pdf_conversion', label: '+3 PDF a Word' },
+    { key: 'surcharge_jpg_numbered', label: '+2 JPG numerados OCR' },
+    { key: 'surcharge_loose_files', label: '+1 Archivos sueltos' },
+    { key: 'surcharge_jpg_unorganized', label: '0 JPG sin organizar' },
+    { key: 'surcharge_manuscript', label: '0 Manuscrito completo' },
+    { key: 'image_edit_cost', label: 'Edición de imagen' },
+    { key: 'image_insert_cost', label: 'Imagen nueva' },
+    { key: 'table_layout_cost', label: 'Maquetación tabla' },
+    { key: 'extra_round_cost', label: 'Ronda de corrección extra', highlight: true },
+    { key: 'extra_printed_sample_cost', label: 'Muestra física extra', highlight: true },
+  ];
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F7F4EE] text-[#193847]">
@@ -1655,194 +1721,33 @@ export default function AdminDashboardPage() {
           </section>
         )}
 
-        {/* SECCIÓN 2: EDITOR DE TARIFARIO GLOBAL Y CANALES OFICIALES */}
-        <details className="editorial-disclosure rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-8">
+        {/* SECCIÓN 2: EDITOR DE TARIFARIO GLOBAL MULTIMONEDA Y CANALES OFICIALES */}
+        <details
+          open
+          className="editorial-disclosure rounded-2xl border border-[#DCE4E4] bg-white p-6 shadow-xs sm:p-8"
+        >
           <summary className="text-lg font-bold text-[#07517A]">
             <span className="inline-flex items-center gap-2">
               <Settings className="h-4 w-4 text-[#E93416]" aria-hidden="true" />
-              Editor de Tarifario Global, Escalera de Formatos y WhatsApp/Email Oficial
+              Editor de Tarifario Global Multimoneda ({tarifarioCurrency}), Tasas y Canales
+              Oficiales
             </span>
           </summary>
 
-          <form onSubmit={handleSaveGlobalPricing} className="mt-6 border-t border-[#DCE4E4] pt-5">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  Tarifa base por página (USD)
-                </label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={pricing.base_rate_per_page}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, base_rate_per_page: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  +4 Word listo (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.surcharge_word_ready}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, surcharge_word_ready: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  +3 PDF a Word (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.surcharge_pdf_conversion}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, surcharge_pdf_conversion: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  +2 JPG numerados OCR (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.surcharge_jpg_numbered}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, surcharge_jpg_numbered: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  +1 Archivos sueltos (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.surcharge_loose_files}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, surcharge_loose_files: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  0 JPG sin organizar (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.surcharge_jpg_unorganized}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, surcharge_jpg_unorganized: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  0 Manuscrito completo (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.surcharge_manuscript}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, surcharge_manuscript: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  Edición de imagen (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.image_edit_cost}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, image_edit_cost: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  Imagen nueva (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.image_insert_cost}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, image_insert_cost: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#07517A]">
-                  Maquetación tabla (USD)
-                </label>
-                <input
-                  type="number"
-                  value={pricing.table_layout_cost}
-                  onChange={(e) =>
-                    setPricing({ ...pricing, table_layout_cost: Number(e.target.value) })
-                  }
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#E93416]">
-                  WhatsApp Oficial gmDEI
-                </label>
-                <input
-                  type="text"
-                  value={pricing.whatsapp_official}
-                  onChange={(e) => setPricing({ ...pricing, whatsapp_official: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 font-mono text-sm font-bold"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-[#E93416]">
-                  Email Oficial gmDEI
-                </label>
-                <input
-                  type="email"
-                  value={pricing.email_official}
-                  onChange={(e) => setPricing({ ...pricing, email_official: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[#767676] px-3 py-2 text-sm font-bold"
-                />
-              </div>
-            </div>
-
-            {/* CONFIGURACIÓN MULTIMONEDA Y TASAS DE CAMBIO (DOP, EUR, BOB, MXN, COP) */}
-            <div className="mt-6 rounded-2xl border border-[#07517A]/25 bg-[#F0F6FA] p-5">
-              <div className="flex flex-wrap items-center justify-between gap-3">
+          <form onSubmit={handleSaveGlobalPricing} className="mt-6 border-t border-[#DCE4E4] pt-5 space-y-6">
+            {/* BARRA SUPERIOR MULTIMONEDA PARA VER Y EDITAR EL TARIFARIO EN DOP / USD / EUR / ETC. */}
+            <div className="rounded-2xl border-2 border-[#07517A]/25 bg-[#F0F6FA] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
+                  <span className="font-mono text-[11px] font-bold uppercase tracking-widest text-[#E93416]">
+                    TARIFARIO MULTIMONEDA INTERACTIVO
+                  </span>
                   <h3 className="font-editorial text-lg font-bold text-[#07517A]">
-                    Configuración Multimoneda y Tasas de Cambio (Base = 1 USD)
+                    Elige en qué moneda deseas ver y editar tus tarifas
                   </h3>
                   <p className="text-xs text-[#526C7A]">
-                    Ajusta la tasa de cambio del día (por ejemplo, cuántos{' '}
-                    <strong>DOP / Pesos Dominicanos</strong> equivalen a 1 USD) y elige la moneda
-                    predeterminada del cotizador público.
+                    Cualquier monto que edites en <strong>{tarifarioCurrency}</strong> se sincroniza
+                    automáticamente para todas las monedas del cotizador usando la tasa del día.
                   </p>
                 </div>
 
@@ -1851,17 +1756,16 @@ export default function AdminDashboardPage() {
                     htmlFor="defaultCurrencySelect"
                     className="block text-[11px] font-bold uppercase text-[#07517A]"
                   >
-                    Moneda predeterminada:
+                    Moneda predeterminada del cotizador:
                   </label>
                   <select
                     id="defaultCurrencySelect"
                     value={pricing.default_currency}
-                    onChange={(e) =>
-                      setPricing({
-                        ...pricing,
-                        default_currency: e.target.value as CurrencyCode,
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextCur = e.target.value as CurrencyCode;
+                      setPricing({ ...pricing, default_currency: nextCur });
+                      setTarifarioCurrency(nextCur);
+                    }}
                     className="mt-1 rounded-lg border border-[#07517A] bg-white px-3 py-1.5 text-xs font-bold text-[#07517A]"
                   >
                     {SUPPORTED_CURRENCIES.map((cur) => (
@@ -1873,12 +1777,36 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              {/* Botones rápidos de moneda del Tarifario */}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-[#07517A]">Editar tarifario en:</span>
+                {SUPPORTED_CURRENCIES.map((cur) => {
+                  const active = tarifarioCurrency === cur.code;
+                  return (
+                    <button
+                      key={cur.code}
+                      type="button"
+                      onClick={() => setTarifarioCurrency(cur.code)}
+                      aria-pressed={active}
+                      className={`min-h-[38px] rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${
+                        active
+                          ? 'bg-[#E93416] text-white shadow-xs'
+                          : 'border border-[#07517A]/25 bg-white text-[#07517A] hover:bg-[#07517A] hover:text-white'
+                      }`}
+                    >
+                      {cur.code} ({cur.symbol})
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Tasas de cambio configurables */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 pt-1">
                 {SUPPORTED_CURRENCIES.filter((c) => c.code !== 'USD').map((cur) => (
                   <div
                     key={cur.code}
                     className={`rounded-xl border p-3 ${
-                      cur.code === 'DOP'
+                      cur.code === tarifarioCurrency || cur.code === 'DOP'
                         ? 'border-[#E93416] bg-[#FFF5F2]'
                         : 'border-[#DCE4E4] bg-white'
                     }`}
@@ -1912,12 +1840,81 @@ export default function AdminDashboardPage() {
               </div>
             </div>
 
-            <div className="mt-5 flex justify-end">
+            {/* LOS 12 CAMPOS DEL TARIFARIO EDITABLES DIRECTAMENTE EN LA MONEDA SELECCIONADA */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {tarifarioFields.map((field) => {
+                const usdVal = pricing[field.key];
+                const displayVal = toTarifarioDisplay(usdVal);
+                return (
+                  <div
+                    key={field.key}
+                    className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5"
+                  >
+                    <label
+                      htmlFor={`tariff-${field.key}`}
+                      className={`block text-xs font-bold ${
+                        field.highlight ? 'text-[#E93416]' : 'text-[#07517A]'
+                      }`}
+                    >
+                      {field.label} ({tarifarioCurrency})
+                    </label>
+                    <input
+                      id={`tariff-${field.key}`}
+                      type="number"
+                      step={tarifarioCurrency === 'USD' || tarifarioCurrency === 'EUR' ? '0.1' : '1'}
+                      min="0"
+                      value={displayVal}
+                      onChange={(e) =>
+                        updatePricingFromTarifarioCurrency(field.key, Number(e.target.value))
+                      }
+                      className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#07517A]"
+                    />
+                    <span className="mt-1 block text-[10px] font-semibold text-[#526C7A]">
+                      {tarifarioCurrency === 'USD'
+                        ? `Equiv. ${formatMoney(
+                            convertUsdToCurrency(usdVal, 'DOP', pricing.exchange_rates),
+                            'DOP'
+                          )}`
+                        : `Equiv. ${formatMoney(usdVal, 'USD')}`}
+                    </span>
+                  </div>
+                );
+              })}
+
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5 sm:col-span-2">
+                <label htmlFor="officialWhatsapp" className="block text-xs font-bold text-[#E93416]">
+                  WhatsApp Oficial gmDEI
+                </label>
+                <input
+                  id="officialWhatsapp"
+                  type="text"
+                  value={pricing.whatsapp_official}
+                  onChange={(e) => setPricing({ ...pricing, whatsapp_official: e.target.value })}
+                  className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold"
+                />
+              </div>
+
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5 sm:col-span-2">
+                <label htmlFor="officialEmail" className="block text-xs font-bold text-[#E93416]">
+                  Email Oficial gmDEI
+                </label>
+                <input
+                  id="officialEmail"
+                  type="email"
+                  value={pricing.email_official}
+                  onChange={(e) => setPricing({ ...pricing, email_official: e.target.value })}
+                  className="mt-1.5 w-full rounded-lg border border-[#767676] bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end">
               <button
                 type="submit"
-                className="inline-flex items-center gap-2 rounded-xl bg-[#07517A] px-6 py-3 text-sm font-bold text-white hover:bg-[#07517A]/90"
+                className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#07517A] px-6 py-3 text-sm font-bold text-white hover:bg-[#07517A]/90"
               >
-                <Save className="h-4 w-4" aria-hidden="true" /> Guardar Tarifario Global y Tasas
+                <Save className="h-4 w-4" aria-hidden="true" /> Guardar Tarifario Global (
+                {tarifarioCurrency}) y Tasas
               </button>
             </div>
           </form>

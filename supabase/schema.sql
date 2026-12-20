@@ -45,18 +45,18 @@ create trigger on_auth_user_created
 -- 3. Tarifario Global y Estándares (editable desde /admin)
 create table if not exists public.pricing_settings (
   id int primary key default 1 check (id = 1),
-  base_rate_per_page numeric(10,2) not null default 3.50,
-  surcharge_word_ready numeric(10,2) not null default 0.00,          -- +4 Word listo (ruta base más económica)
-  surcharge_pdf_conversion numeric(10,2) not null default 120.00,    -- +3 PDF (conversión a Word)
-  surcharge_jpg_numbered numeric(10,2) not null default 210.00,      -- +2 JPG numerados por página (OCR + compilación)
-  surcharge_loose_files numeric(10,2) not null default 280.00,       -- +1 Digitado en archivos sueltos (compilación)
-  surcharge_jpg_unorganized numeric(10,2) not null default 390.00,   -- 0 JPG sin organizar (organización + OCR)
-  surcharge_manuscript numeric(10,2) not null default 650.00,        -- 0 Manuscrito (digitación completa)
-  image_edit_cost numeric(10,2) not null default 15.00,              -- Costo por edición de imagen detectada
-  image_insert_cost numeric(10,2) not null default 18.00,            -- Costo por inclusión de imagen nueva
-  table_layout_cost numeric(10,2) not null default 25.00,            -- Costo por maquetación de tabla
-  extra_round_cost numeric(10,2) not null default 85.00,             -- Costo por ronda de corrección extra
-  extra_printed_sample_cost numeric(10,2) not null default 95.00,    -- Costo por muestra física impresa extra
+  base_rate_per_page numeric(12,6) not null default 3.500000,
+  surcharge_word_ready numeric(12,6) not null default 0.000000,          -- +4 Word listo (ruta base más económica)
+  surcharge_pdf_conversion numeric(12,6) not null default 120.000000,    -- +3 PDF (conversión a Word)
+  surcharge_jpg_numbered numeric(12,6) not null default 210.000000,      -- +2 JPG numerados por página (OCR + compilación)
+  surcharge_loose_files numeric(12,6) not null default 280.000000,       -- +1 Digitado en archivos sueltos (compilación)
+  surcharge_jpg_unorganized numeric(12,6) not null default 390.000000,   -- 0 JPG sin organizar (organización + OCR)
+  surcharge_manuscript numeric(12,6) not null default 650.000000,        -- 0 Manuscrito (digitación completa)
+  image_edit_cost numeric(12,6) not null default 15.000000,              -- Costo por edición de imagen detectada
+  image_insert_cost numeric(12,6) not null default 18.000000,            -- Costo por inclusión de imagen nueva
+  table_layout_cost numeric(12,6) not null default 25.000000,            -- Costo por maquetación de tabla
+  extra_round_cost numeric(12,6) not null default 85.000000,             -- Costo por ronda de corrección extra
+  extra_printed_sample_cost numeric(12,6) not null default 95.000000,    -- Costo por muestra física impresa extra
   whatsapp_official text not null default '59170000000',
   email_official text not null default 'correcciones@gmdei.com',
   default_currency text not null default 'USD' check (default_currency in ('USD', 'DOP', 'EUR', 'BOB', 'MXN', 'COP')),
