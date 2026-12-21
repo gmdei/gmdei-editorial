@@ -2008,9 +2008,9 @@ export async function saveEmittedQuoteProject(params: {
 }
 
 /**
- * Construye el enlace absoluto a la pantalla móvil de validación de transferencia
- * (/admin/validar-pago/?codigo=XXX&monto=...&moneda=...) usando parámetros query
- * seguros (que WhatsApp nunca recorta) + respaldo URL-safe en hash.
+ * Construye un enlace ULTRA-CORTO a la pantalla móvil de validación de transferencia
+ * (/p/?c=GMDEI-2026-XXXX) para WhatsApp. Todos los datos (monto exacto 50 %, imagen
+ * del comprobante, autor y libro) se cargan directamente desde Supabase.
  */
 export function buildAdminPaymentReviewUrl(params: {
   projectCode: string;
@@ -2029,56 +2029,21 @@ export function buildAdminPaymentReviewUrl(params: {
       ? window.location.origin
       : 'https://gmdei.github.io';
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
-  const cleanBase = `${origin}${basePath}/admin/validar-pago/`;
+  const shortBase = `${origin}${basePath}/p/`;
 
+  // Con Supabase activo, el enlace es de apenas ~60 caracteres: /p/?c=GMDEI-2026-XXXX
+  if (isSupabaseConfigured) {
+    return `${shortBase}?c=${encodeURIComponent(params.projectCode.trim().toUpperCase())}`;
+  }
+
+  // Fallback offline (sin Supabase): solo parámetros mínimos sin base64 gigante
   const effectiveDeposit50 =
     params.deposit50 > 0
       ? Number(params.deposit50.toFixed(2))
       : params.amountReported > 0
       ? Number(params.amountReported.toFixed(2))
       : 0;
-  const effectiveReported =
-    params.amountReported > 0
-      ? Number(params.amountReported.toFixed(2))
-      : effectiveDeposit50;
-
-  const qs = new URLSearchParams();
-  qs.set('codigo', params.projectCode);
-  qs.set('monto', effectiveDeposit50.toFixed(2));
-  qs.set('reportado', effectiveReported.toFixed(2));
-  qs.set('moneda', params.currency);
-  if (params.clientName) qs.set('autor', params.clientName.slice(0, 60));
-  if (params.bookTitle) qs.set('libro', params.bookTitle.slice(0, 80));
-  if (params.clientPhone) qs.set('tel', params.clientPhone.slice(0, 24));
-  if (params.proofUrl.startsWith('http')) qs.set('proof', params.proofUrl);
-
-  const compactMeta = {
-    code: params.projectCode,
-    cn: params.clientName,
-    cp: params.clientPhone,
-    ce: params.clientEmail,
-    bt: params.bookTitle,
-    cur: params.currency,
-    dep: effectiveDeposit50,
-    rep: effectiveReported,
-    pn: params.proofName,
-    pu: params.proofUrl.startsWith('http') ? params.proofUrl : '',
-  };
-
-  let hashPart = '';
-  try {
-    if (typeof window !== 'undefined') {
-      const b64 = btoa(encodeURIComponent(JSON.stringify(compactMeta)))
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
-      hashPart = `#${b64}`;
-    }
-  } catch {
-    hashPart = '';
-  }
-
-  return `${cleanBase}?${qs.toString()}${hashPart}`;
+  return `${shortBase}?c=${encodeURIComponent(params.projectCode.trim().toUpperCase())}&m=${effectiveDeposit50.toFixed(2)}&cur=${params.currency}`;
 }
 
 function mapSupabaseRowToProject(data: Record<string, unknown>): EditorialProject {

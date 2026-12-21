@@ -107,7 +107,7 @@ export default function AdminDiscountCodesPanel({
   };
 
   const buildDirectQuoteLink = (rec: DiscountCodeRecord) => {
-    return `${originUrl}/?descuento=${encodeURIComponent(rec.code)}&moneda=${rec.currency}#cotizador`;
+    return `${originUrl}/?d=${encodeURIComponent(rec.code)}#cotizador`;
   };
 
   const buildWhatsAppUrl = (rec: DiscountCodeRecord, phoneOverride?: string) => {

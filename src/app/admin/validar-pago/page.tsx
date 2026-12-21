@@ -85,10 +85,10 @@ export default function ValidarPagoMovilPage() {
 
     const parseUrlFallback = (): { code: string; meta: CompactHashMeta } => {
       const params = new URLSearchParams(window.location.search);
-      const queryCode = (params.get('codigo') || '').trim();
-      const qMonto = Number(params.get('monto') || '0');
-      const qReportado = Number(params.get('reportado') || '0');
-      const qMoneda = (params.get('moneda') || '').toUpperCase() as CurrencyCode;
+      const queryCode = (params.get('c') || params.get('codigo') || '').trim();
+      const qMonto = Number(params.get('m') || params.get('monto') || '0');
+      const qReportado = Number(params.get('reportado') || params.get('m') || '0');
+      const qMoneda = (params.get('cur') || params.get('moneda') || '').toUpperCase() as CurrencyCode;
       const qAutor = params.get('autor') || '';
       const qLibro = params.get('libro') || '';
       const qTel = params.get('tel') || '';

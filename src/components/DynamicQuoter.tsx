@@ -160,6 +160,7 @@ export default function DynamicQuoter() {
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const urlCurrency = urlParams?.get('moneda')?.toUpperCase() as CurrencyCode | undefined;
     const urlDiscountCode = (
+      urlParams?.get('d') ||
       urlParams?.get('descuento') ||
       urlParams?.get('codigo') ||
       ''
