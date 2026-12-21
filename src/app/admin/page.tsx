@@ -34,16 +34,19 @@ import {
   getBlockingPreviousStage,
   getCalendarScheduleContext,
   getLocalProjects,
+  hydrateSupabaseAuthSession,
   isStageUnlocked,
   isSupabaseConfigured,
   normalizeWhatsAppPhone,
   recalculateAndPersistQueueSchedule,
+  registerSupabaseAccount,
   saveAdminPrivateGoalSettings,
   saveEmittedQuoteProject,
   saveLocalProjects,
   saveOrUpdateProject,
   savePricingSettings,
   setActiveSession,
+  subscribeSupabaseAuthChanges,
   updateWhatsAppChangePassword,
   uploadEvidenceFile,
   verifyWhatsAppChangePassword,
@@ -103,9 +106,13 @@ interface BeforeInstallPromptEvent extends Event {
 
 export default function AdminDashboardPage() {
   const [session, setSession] = useState<AuthSessionUser | null>(null);
-  const [adminEmail, setAdminEmail] = useState<string>('admin@gmdei.com');
-  const [adminPassword, setAdminPassword] = useState<string>('admin123');
+  const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [adminEmail, setAdminEmail] = useState<string>(isSupabaseConfigured ? '' : 'admin@gmdei.com');
+  const [adminPassword, setAdminPassword] = useState<string>(isSupabaseConfigured ? '' : 'admin123');
+  const [adminAuthMode, setAdminAuthMode] = useState<'login' | 'signup'>('login');
+  const [adminFullName, setAdminFullName] = useState<string>('');
   const [authError, setAuthError] = useState<string>('');
+  const [authInfo, setAuthInfo] = useState<string>('');
 
   // Datos Administrativos
   const [pricing, setPricing] = useState<PricingSettings>(DEFAULT_PRICING_SETTINGS);
@@ -181,11 +188,26 @@ export default function AdminDashboardPage() {
   };
 
   useEffect(() => {
-    const active = getActiveSession();
-    if (active && active.role === 'admin') {
-      setSession(active);
-    }
-    loadAdminData();
+    let mounted = true;
+    hydrateSupabaseAuthSession()
+      .then((verified) => {
+        if (!mounted) return;
+        setSession(verified);
+        if (verified && verified.role === 'admin') {
+          loadAdminData();
+        }
+      })
+      .finally(() => {
+        if (mounted) setAuthLoading(false);
+      });
+
+    const unsubscribeAuth = subscribeSupabaseAuthChanges((nextSession) => {
+      if (!mounted) return;
+      setSession(nextSession);
+      if (nextSession && nextSession.role === 'admin') {
+        loadAdminData();
+      }
+    });
 
     // Modo App móvil: en pantallas < 1024px abrir directamente en Cotizaciones Pendientes o Proyectos
     if (typeof window !== 'undefined') {
@@ -242,10 +264,16 @@ export default function AdminDashboardPage() {
       window.addEventListener('beforeinstallprompt', handleBeforeInstall);
       window.addEventListener('appinstalled', handleAppInstalled);
       return () => {
+        mounted = false;
+        unsubscribeAuth();
         window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
         window.removeEventListener('appinstalled', handleAppInstalled);
       };
     }
+    return () => {
+      mounted = false;
+      unsubscribeAuth();
+    };
   }, []);
 
   // Forzar actualización real de datos y caché de la App Web (útil en iPhone PWA donde no hay botón Recargar)
@@ -287,10 +315,38 @@ export default function AdminDashboardPage() {
   const handleAdminLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+    setAuthInfo('');
+
+    if (adminAuthMode === 'signup' && isSupabaseConfigured) {
+      const reg = await registerSupabaseAccount({
+        email: adminEmail,
+        password: adminPassword,
+        fullName: adminFullName || 'Administrador gmDEI',
+      });
+      if (reg.error) {
+        setAuthError(reg.error);
+        return;
+      }
+      setAuthInfo(
+        reg.needsEmailConfirmation
+          ? `✓ Cuenta creada (${adminEmail}). Confirma tu correo y luego ejecuta en Supabase SQL Editor: update public.profiles set role = 'admin' where email = '${adminEmail.trim().toLowerCase()}';`
+          : `✓ Cuenta creada (${adminEmail}). Para otorgarle acceso de Administrador, ejecuta en Supabase SQL Editor: update public.profiles set role = 'admin' where email = '${adminEmail.trim().toLowerCase()}';`
+      );
+      setAdminAuthMode('login');
+      return;
+    }
+
     const res = await authenticateUser(adminEmail, adminPassword);
-    if (res.error || !res.session || res.session.role !== 'admin') {
+    if (res.error || !res.session) {
       setAuthError(
-        'Acceso restringido exclusivamente al rol Administrador (admin@gmdei.com / admin123).'
+        res.error || 'No se pudo iniciar sesión. Verifica tu correo y contraseña.'
+      );
+      return;
+    }
+    if (res.session.role !== 'admin') {
+      setSession(res.session);
+      setAuthError(
+        `Tu cuenta (${res.session.email}) tiene rol "cliente". Para habilitarla como Administrador ejecuta en Supabase SQL Editor: update public.profiles set role = 'admin' where email = '${res.session.email}';`
       );
       return;
     }
@@ -1296,7 +1352,21 @@ export default function AdminDashboardPage() {
     }
   };
 
-  // Login de Administrador
+  // Verificando sesión real en Supabase Auth
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#F7F4EE] text-[#07517A] p-6">
+        <img
+          src={withBasePath('/assets/gmdei.png')}
+          alt="gmDEI"
+          className="h-12 w-auto rounded bg-white p-2 shadow-xs"
+        />
+        <p className="mt-4 text-sm font-bold">Verificando sesión segura en Supabase Auth...</p>
+      </div>
+    );
+  }
+
+  // Login de Administrador (ruta protegida por Supabase Auth + rol 'admin' en public.profiles)
   if (!session || session.role !== 'admin') {
     return (
       <div className="min-h-screen flex flex-col bg-[#F7F4EE] text-[#193847]">
@@ -1325,23 +1395,107 @@ export default function AdminDashboardPage() {
           <div className="rounded-2xl border border-[#DCE4E4] bg-white p-8 shadow-md">
             <div className="inline-flex items-center gap-1.5 rounded-full bg-[#E93416]/10 px-3 py-1 text-xs font-bold uppercase tracking-wider text-[#E93416]">
               <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
-              Acceso Exclusivo Rol Administrador
+              {isSupabaseConfigured
+                ? 'Supabase Auth · Rol Administrador'
+                : 'Acceso Exclusivo Rol Administrador'}
             </div>
             <h1 className="font-editorial mt-3 text-3xl font-bold text-[#07517A]">
               Dirección Editorial gmDEI
             </h1>
             <p className="mt-2 text-sm text-[#526C7A]">
-              Control por etapas (1 a 11), validación de discrepancias y transferencias, bloqueo
-              secuencial y Bitácora Final en PDF.
+              Ruta protegida con verificación de sesión y políticas Row Level Security (RLS).
             </p>
 
-            <form onSubmit={handleAdminLogin} className="mt-6 space-y-4">
+            {session && session.role !== 'admin' && (
+              <div className="mt-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 space-y-2.5">
+                <p className="font-bold">
+                  Sesión iniciada como <strong>{session.email}</strong> (rol: cliente).
+                </p>
+                <p>
+                  Esta ruta es exclusiva para administradores. Si esta es tu cuenta de dueño,
+                  ejecuta en Supabase SQL Editor:
+                </p>
+                <code className="block rounded bg-white p-2 font-mono text-[11px] text-[#07517A] break-all">
+                  update public.profiles set role = &apos;admin&apos; where email = &apos;{session.email}&apos;;
+                </code>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Link
+                    href="/mi-proyecto"
+                    className="rounded-lg bg-[#07517A] px-3 py-2 text-xs font-bold text-white"
+                  >
+                    Ir a /mi-proyecto →
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={handleAdminLogout}
+                    className="rounded-lg border border-[#E93416] bg-white px-3 py-2 text-xs font-bold text-[#E93416]"
+                  >
+                    Cerrar sesión
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {isSupabaseConfigured && (
+              <div className="mt-5 grid grid-cols-2 gap-2 rounded-xl bg-[#F7F4EE] p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminAuthMode('login');
+                    setAuthError('');
+                  }}
+                  className={`min-h-[40px] rounded-lg text-xs font-bold transition ${
+                    adminAuthMode === 'login'
+                      ? 'bg-[#07517A] text-white shadow-xs'
+                      : 'text-[#526C7A]'
+                  }`}
+                >
+                  Iniciar Sesión
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminAuthMode('signup');
+                    setAuthError('');
+                  }}
+                  className={`min-h-[40px] rounded-lg text-xs font-bold transition ${
+                    adminAuthMode === 'signup'
+                      ? 'bg-[#07517A] text-white shadow-xs'
+                      : 'text-[#526C7A]'
+                  }`}
+                >
+                  Crear Cuenta
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleAdminLogin} className="mt-5 space-y-4">
+              {adminAuthMode === 'signup' && isSupabaseConfigured && (
+                <div>
+                  <label
+                    htmlFor="adminFullName"
+                    className="block text-xs font-bold uppercase tracking-wider text-[#193847]"
+                  >
+                    Nombre completo
+                  </label>
+                  <input
+                    id="adminFullName"
+                    type="text"
+                    required
+                    value={adminFullName}
+                    onChange={(e) => setAdminFullName(e.target.value)}
+                    placeholder="Ej. Gregorio Martínez"
+                    className="mt-1.5 w-full rounded-lg border border-[#767676] px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="adminEmail"
                   className="block text-xs font-bold uppercase tracking-wider text-[#193847]"
                 >
-                  Correo Administrador
+                  Correo Electrónico
                 </label>
                 <input
                   id="adminEmail"
@@ -1350,6 +1504,7 @@ export default function AdminDashboardPage() {
                   required
                   value={adminEmail}
                   onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="tu-correo@gmdei.com"
                   className="mt-1.5 w-full rounded-lg border border-[#767676] px-3.5 py-2.5 text-sm"
                 />
               </div>
@@ -1359,23 +1514,34 @@ export default function AdminDashboardPage() {
                   htmlFor="adminPassword"
                   className="block text-xs font-bold uppercase tracking-wider text-[#193847]"
                 >
-                  Contraseña Administrador
+                  Contraseña
                 </label>
                 <input
                   id="adminPassword"
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete={adminAuthMode === 'signup' ? 'new-password' : 'current-password'}
                   required
+                  minLength={6}
                   value={adminPassword}
                   onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Mínimo 6 caracteres"
                   className="mt-1.5 w-full rounded-lg border border-[#767676] px-3.5 py-2.5 text-sm"
                 />
               </div>
 
+              {authInfo && (
+                <div
+                  role="status"
+                  className="rounded-lg border border-[#28765A] bg-[#E8F2ED] p-3 text-xs font-bold text-[#1E634B] break-words"
+                >
+                  {authInfo}
+                </div>
+              )}
+
               {authError && (
                 <div
                   role="alert"
-                  className="rounded-lg border border-[#E93416] bg-[#FFF5F2] p-3 text-xs font-bold text-[#A23A1F]"
+                  className="rounded-lg border border-[#E93416] bg-[#FFF5F2] p-3 text-xs font-bold text-[#A23A1F] break-words"
                 >
                   {authError}
                 </div>
@@ -1385,15 +1551,19 @@ export default function AdminDashboardPage() {
                 type="submit"
                 className="min-h-[48px] w-full rounded-xl bg-[#E93416] py-3 text-sm font-bold text-white hover:bg-[#c82a10]"
               >
-                Entrar al Panel Administrativo →
+                {adminAuthMode === 'signup'
+                  ? 'Registrar Cuenta en Supabase →'
+                  : 'Entrar al Panel Administrativo →'}
               </button>
             </form>
 
-            <div className="mt-5 rounded-xl bg-[#F7F4EE] p-3.5 font-mono text-xs text-[#07517A]">
-              Credenciales Admin precargadas:
-              <br />
-              Usuario: <strong>admin@gmdei.com</strong> · Clave: <strong>admin123</strong>
-            </div>
+            {!isSupabaseConfigured && (
+              <div className="mt-5 rounded-xl bg-[#F7F4EE] p-3.5 font-mono text-xs text-[#07517A]">
+                Modo local (sin Supabase):
+                <br />
+                Usuario: <strong>admin@gmdei.com</strong> · Clave: <strong>admin123</strong>
+              </div>
+            )}
           </div>
         </main>
       </div>

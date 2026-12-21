@@ -30,14 +30,23 @@ import {
 } from './dr-calendar';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+const supabasePublishableKey =
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  '';
 
 export const isSupabaseConfigured =
-  Boolean(supabaseUrl && supabaseAnonKey) &&
+  Boolean(supabaseUrl && supabasePublishableKey) &&
   !supabaseUrl.includes('tu-proyecto.supabase.co');
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey)
+  ? createClient(supabaseUrl, supabasePublishableKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: true,
+      },
+    })
   : null;
 
 const STORAGE_KEYS = {
@@ -1545,12 +1554,198 @@ export function setActiveSession(session: AuthSessionUser | null): void {
   }
 }
 
+async function resolveProfileForSupabaseUser(user: {
+  id: string;
+  email?: string;
+}): Promise<AuthSessionUser> {
+  let role: 'client' | 'admin' = 'client';
+  let fullName = user.email || 'Usuario gmDEI';
+
+  if (supabase) {
+    try {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('role, full_name, email')
+        .eq('id', user.id)
+        .maybeSingle();
+      if (profile) {
+        // Autorización estricta desde public.profiles (NUNCA desde user_metadata editable)
+        role = profile.role === 'admin' ? 'admin' : 'client';
+        if (profile.full_name) fullName = String(profile.full_name);
+      }
+    } catch {
+      role = 'client';
+    }
+  }
+
+  return {
+    id: user.id,
+    email: (user.email || '').toLowerCase(),
+    fullName,
+    role,
+  };
+}
+
+/**
+ * Verifica la sesión real con Supabase Auth usando auth.getUser() (no getSession() sin validar)
+ * y obtiene el rol autoritativo desde public.profiles.
+ */
+export async function hydrateSupabaseAuthSession(): Promise<AuthSessionUser | null> {
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase.auth.getUser();
+      if (error || !data?.user) {
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem(STORAGE_KEYS.SESSION);
+        }
+        return null;
+      }
+      const resolved = await resolveProfileForSupabaseUser(data.user);
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(resolved));
+      }
+      return resolved;
+    } catch {
+      return null;
+    }
+  }
+  return getActiveSession();
+}
+
+/**
+ * Escucha cambios de sesión de Supabase Auth (login, logout, refresh de token).
+ */
+export function subscribeSupabaseAuthChanges(
+  onChange: (session: AuthSessionUser | null) => void
+): () => void {
+  if (!isSupabaseConfigured || !supabase) {
+    return () => {};
+  }
+  const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    if (!nextSession?.user) {
+      if (typeof window !== 'undefined') {
+        localStorage.removeItem(STORAGE_KEYS.SESSION);
+      }
+      onChange(null);
+      return;
+    }
+    resolveProfileForSupabaseUser(nextSession.user)
+      .then((resolved) => {
+        if (typeof window !== 'undefined') {
+          localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(resolved));
+        }
+        onChange(resolved);
+      })
+      .catch(() => onChange(null));
+  });
+  return () => {
+    data.subscription.unsubscribe();
+  };
+}
+
+/**
+ * Registra una nueva cuenta en Supabase Auth (siempre con rol 'client' vía trigger DB).
+ */
+export async function registerSupabaseAccount(params: {
+  email: string;
+  password: string;
+  fullName: string;
+  phone?: string;
+}): Promise<{
+  session: AuthSessionUser | null;
+  needsEmailConfirmation?: boolean;
+  error?: string;
+}> {
+  if (!isSupabaseConfigured || !supabase) {
+    return {
+      session: null,
+      error: 'Supabase no está configurado en este entorno.',
+    };
+  }
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!cleanEmail || params.password.length < 6) {
+    return {
+      session: null,
+      error: 'Ingresa un correo válido y una contraseña de al menos 6 caracteres.',
+    };
+  }
+
+  const { data, error } = await supabase.auth.signUp({
+    email: cleanEmail,
+    password: params.password,
+    options: {
+      data: {
+        full_name: params.fullName.trim() || cleanEmail.split('@')[0],
+        phone: (params.phone || '').trim(),
+      },
+    },
+  });
+
+  if (error) {
+    return {
+      session: null,
+      error: error.message || 'No se pudo crear la cuenta en Supabase Auth.',
+    };
+  }
+
+  if (data.user && data.session) {
+    const resolved = await resolveProfileForSupabaseUser(data.user);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(resolved));
+    }
+    return { session: resolved, needsEmailConfirmation: false };
+  }
+
+  return {
+    session: null,
+    needsEmailConfirmation: true,
+  };
+}
+
 export async function authenticateUser(
   emailOrUser: string,
   password: string
-): Promise<{ session: AuthSessionUser; error?: string }> {
+): Promise<{ session: AuthSessionUser | null; error?: string }> {
   const cleanEmail = emailOrUser.trim().toLowerCase();
 
+  // Con Supabase conectado: autenticación REAL con JWT y verificación de rol en public.profiles
+  if (isSupabaseConfigured && supabase) {
+    if (!cleanEmail.includes('@')) {
+      return {
+        session: null,
+        error: 'Ingresa tu correo electrónico registrado en Supabase Auth.',
+      };
+    }
+
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password,
+    });
+
+    if (error || !data.user) {
+      const msg = (error?.message || '').toLowerCase();
+      if (msg.includes('email not confirmed')) {
+        return {
+          session: null,
+          error:
+            'Tu correo aún no ha sido confirmado. Revisa tu bandeja o confirma el usuario en Supabase → Authentication → Users.',
+        };
+      }
+      return {
+        session: null,
+        error:
+          'Correo o contraseña incorrectos en Supabase Auth. Verifica tus credenciales o crea tu cuenta.',
+      };
+    }
+
+    const resolved = await resolveProfileForSupabaseUser(data.user);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(STORAGE_KEYS.SESSION, JSON.stringify(resolved));
+    }
+    return { session: resolved };
+  }
+
+  // Modo offline/local sin Supabase configurado
   if (
     (cleanEmail === 'admin@gmdei.com' || cleanEmail === 'admin') &&
     (password === 'admin123' || password === 'gmdei2026')
@@ -1565,28 +1760,6 @@ export async function authenticateUser(
     return { session: adminSession };
   }
 
-  if (supabase) {
-    try {
-      const { data, error } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password,
-      });
-      if (!error && data.user) {
-        const role = (data.user.user_metadata?.role as 'client' | 'admin') || 'client';
-        const session: AuthSessionUser = {
-          id: data.user.id,
-          email: data.user.email || cleanEmail,
-          fullName: data.user.user_metadata?.full_name || cleanEmail,
-          role,
-        };
-        setActiveSession(session);
-        return { session };
-      }
-    } catch {
-      // Continúa a verificación local
-    }
-  }
-
   const projects = getLocalProjects();
   const matchedProject = projects.find(
     (p) =>
@@ -1595,9 +1768,9 @@ export async function authenticateUser(
 
   if (!matchedProject) {
     return {
-      session: null as unknown as AuthSessionUser,
+      session: null,
       error:
-        'No se encontró ningún proyecto asociado a ese correo o código. Cotiza tu libro o usa la cuenta de demostración.',
+        'No se encontró ningún proyecto asociado a ese correo o código.',
     };
   }
 
@@ -1606,7 +1779,7 @@ export async function authenticateUser(
     matchedProject.clientPasswordPlain !== password
   ) {
     return {
-      session: null as unknown as AuthSessionUser,
+      session: null,
       error: 'Contraseña incorrecta para este proyecto editorial.',
     };
   }
@@ -2100,6 +2273,42 @@ export async function recalculateAndPersistQueueSchedule(
   }
 
   return updatedList;
+}
+
+/**
+ * Obtiene la agenda en cascada desde Supabase usando la función pública anónima
+ * get_public_calendar_slots() (SOLO fechas/horas/estados, CERO nombres ni correos).
+ * Permite que el calendario público muestre la carga real en vivo aun sin iniciar sesión.
+ */
+export async function fetchPublicCalendarScheduleContext(
+  dailyCapacityHours = 8,
+  saturdayHours = 0
+): Promise<QueueScheduleResult> {
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase.rpc('get_public_calendar_slots');
+      if (!error && Array.isArray(data)) {
+        return scheduleProjectQueueDR({
+          projects: data.map((row: Record<string, unknown>) => ({
+            id: String(row.id || ''),
+            createdAt: String(row.created_at || ''),
+            projectStatus: String(row.project_status || 'active'),
+            budgetedHours: Number(row.budgeted_hours || 16),
+            workedSeconds: Number(row.worked_seconds || 0),
+            workSessions: Array.isArray(row.work_sessions)
+              ? (row.work_sessions as Array<{ startedAt: string; durationSeconds: number }>)
+              : [],
+            estimatedStartDate: String(row.estimated_start_date || ''),
+          })),
+          dailyCapacityHours,
+          saturdayHours,
+        });
+      }
+    } catch {
+      // Fallback a proyectos locales
+    }
+  }
+  return getCalendarScheduleContext(dailyCapacityHours, saturdayHours);
 }
 
 /**

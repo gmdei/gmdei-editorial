@@ -13,9 +13,11 @@ import {
   authenticateUser,
   createAuditLogEntry,
   fetchProjectByCode,
-  getActiveSession,
+  hydrateSupabaseAuthSession,
+  isSupabaseConfigured,
   saveOrUpdateProject,
   setActiveSession,
+  subscribeSupabaseAuthChanges,
 } from '@/lib/supabase';
 import {
   GMDEI_AUDIOBOOK_ADMIN_PASSWORD,
@@ -58,6 +60,7 @@ const QUICK_REJECTION_REASONS = [
 
 export default function ValidarPagoMovilPage() {
   const [session, setSession] = useState<AuthSessionUser | null>(null);
+  const [adminEmailInput, setAdminEmailInput] = useState<string>('');
   const [quickPinOrPass, setQuickPinOrPass] = useState<string>('');
   const [authError, setAuthError] = useState<string>('');
 
@@ -78,10 +81,17 @@ export default function ValidarPagoMovilPage() {
   const [zoomOpen, setZoomOpen] = useState<boolean>(false);
 
   useEffect(() => {
-    const active = getActiveSession();
-    if (active && active.role === 'admin') {
-      setSession(active);
-    }
+    let mounted = true;
+    hydrateSupabaseAuthSession().then((verified) => {
+      if (mounted && verified && verified.role === 'admin') {
+        setSession(verified);
+      }
+    });
+    const unsub = subscribeSupabaseAuthChanges((next) => {
+      if (mounted) {
+        setSession(next && next.role === 'admin' ? next : null);
+      }
+    });
 
     const loadTarget = async () => {
       setIsLoading(true);
@@ -114,11 +124,34 @@ export default function ValidarPagoMovilPage() {
     };
 
     loadTarget();
+    return () => {
+      mounted = false;
+      unsub();
+    };
   }, []);
 
   const handleQuickAdminUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError('');
+
+    if (isSupabaseConfigured) {
+      const res = await authenticateUser(adminEmailInput, quickPinOrPass);
+      if (res.error || !res.session) {
+        setAuthError(res.error || 'Credenciales de administrador inválidas.');
+        return;
+      }
+      if (res.session.role !== 'admin') {
+        setAuthError('Esta cuenta no tiene rol de Administrador en Supabase.');
+        return;
+      }
+      setSession(res.session);
+      if (projectCode) {
+        const refreshed = await fetchProjectByCode(projectCode);
+        if (refreshed) setProject(refreshed);
+      }
+      return;
+    }
+
     const val = quickPinOrPass.trim();
 
     if (
@@ -343,12 +376,33 @@ export default function ValidarPagoMovilPage() {
             </p>
 
             <form onSubmit={handleQuickAdminUnlock} className="mt-5 space-y-4">
+              {isSupabaseConfigured && (
+                <div>
+                  <label
+                    htmlFor="adminValEmail"
+                    className="block text-xs font-bold uppercase tracking-wider text-[#193847]"
+                  >
+                    Correo Administrador (Supabase Auth)
+                  </label>
+                  <input
+                    id="adminValEmail"
+                    type="email"
+                    autoComplete="username"
+                    required
+                    value={adminEmailInput}
+                    onChange={(e) => setAdminEmailInput(e.target.value)}
+                    placeholder="admin@gmdei.com"
+                    className="mt-1.5 min-h-[50px] w-full rounded-xl border-2 border-[#07517A]/40 px-4 py-3 text-base font-bold"
+                  />
+                </div>
+              )}
+
               <div>
                 <label
                   htmlFor="adminQuickPin"
                   className="block text-xs font-bold uppercase tracking-wider text-[#193847]"
                 >
-                  PIN (4 dígitos) o Clave Admin
+                  {isSupabaseConfigured ? 'Contraseña Administrador' : 'PIN (4 dígitos) o Clave Admin'}
                 </label>
                 <input
                   id="adminQuickPin"
@@ -357,7 +411,7 @@ export default function ValidarPagoMovilPage() {
                   required
                   value={quickPinOrPass}
                   onChange={(e) => setQuickPinOrPass(e.target.value)}
-                  placeholder="Ej. 2026 o admin123"
+                  placeholder={isSupabaseConfigured ? 'Tu contraseña de Supabase' : 'Ej. 2026 o admin123'}
                   className="mt-1.5 min-h-[50px] w-full rounded-xl border-2 border-[#07517A]/40 px-4 py-3 text-base font-bold"
                 />
               </div>

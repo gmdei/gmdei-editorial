@@ -25,14 +25,16 @@ import {
   createAuditLogEntry,
   fetchAllProjects,
   fetchPricingSettings,
-  getActiveSession,
   getBlockingPreviousStage,
   getCalendarScheduleContext,
   getProjectForAuthenticatedClient,
+  hydrateSupabaseAuthSession,
   isStageUnlocked,
+  isSupabaseConfigured,
   normalizeWhatsAppPhone,
   saveOrUpdateProject,
   setActiveSession,
+  subscribeSupabaseAuthChanges,
   uploadEvidenceFile,
 } from '@/lib/supabase';
 import {
@@ -119,8 +121,8 @@ export default function MiProyectoPage() {
   const [clientToday, setClientToday] = useState<Date | null>(null);
 
   // Estado de Login
-  const [loginEmail, setLoginEmail] = useState<string>('camila@ejemplo.bo');
-  const [loginPassword, setLoginPassword] = useState<string>('GMDEI-2026!');
+  const [loginEmail, setLoginEmail] = useState<string>('');
+  const [loginPassword, setLoginPassword] = useState<string>('');
   const [loginError, setLoginError] = useState<string>('');
 
   // Etapa seleccionada y mensajes
@@ -146,9 +148,9 @@ export default function MiProyectoPage() {
   ]);
 
   const loadClientContext = async () => {
-    await fetchAllProjects();
-    const active = getActiveSession();
+    const active = await hydrateSupabaseAuthSession();
     setSession(active);
+    await fetchAllProjects();
     if (active) {
       const clientProj = getProjectForAuthenticatedClient(active);
       setProject(clientProj);
@@ -165,6 +167,15 @@ export default function MiProyectoPage() {
   useEffect(() => {
     setClientToday(new Date());
     loadClientContext();
+    const unsub = subscribeSupabaseAuthChanges((next) => {
+      setSession(next);
+      if (next) {
+        loadClientContext();
+      } else {
+        setProject(null);
+      }
+    });
+    return () => unsub();
   }, []);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
@@ -286,12 +297,15 @@ export default function MiProyectoPage() {
               </button>
             </form>
 
-            <div className="mt-6 space-y-2 rounded-xl bg-[#F7F4EE] p-4 text-xs text-[#526C7A]">
-              <p className="font-bold text-[#07517A]">Cuentas de demostración:</p>
-              <p className="font-mono">
-                • Etapa 4 activa: <strong>camila@ejemplo.bo</strong> / <strong>GMDEI-2026!</strong>
-                <br />• Discrepancia Etapa 2: <strong>roberto@ejemplo.bo</strong> /{' '}
-                <strong>GMDEI-2026!</strong>
+            <div className="mt-6 space-y-1.5 rounded-xl bg-[#F7F4EE] p-4 text-xs text-[#526C7A]">
+              <p className="font-bold text-[#07517A]">
+                {isSupabaseConfigured
+                  ? 'Acceso seguro con Supabase Auth + RLS:'
+                  : 'Acceso al portal del cliente:'}
+              </p>
+              <p>
+                Ingresa con el correo y contraseña con los que registraste tu cotización y
+                comprobante del 50 %.
               </p>
             </div>
           </div>

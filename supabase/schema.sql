@@ -16,6 +16,7 @@ create table if not exists public.profiles (
 );
 
 -- Trigger automático para crear perfil al registrarse en Supabase Auth
+-- SEGURIDAD: Siempre asigna role = 'client' (NUNCA confiar en raw_user_meta_data->>'role').
 create or replace function public.handle_new_user()
 returns trigger
 language plpgsql
@@ -28,7 +29,7 @@ begin
     new.email,
     coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email, '@', 1)),
     coalesce(new.raw_user_meta_data->>'phone', ''),
-    coalesce(new.raw_user_meta_data->>'role', 'client')
+    'client'
   )
   on conflict (id) do update set
     full_name = excluded.full_name,
@@ -41,6 +42,20 @@ drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute procedure public.handle_new_user();
+
+-- Helper function para verificar si el usuario autenticado es Admin (definida antes de todas las políticas)
+create or replace function public.is_admin()
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = (select auth.uid()) and role = 'admin'
+  );
+$$;
 
 -- 3. Tarifario Global y Estándares (editable desde /admin)
 create table if not exists public.pricing_settings (
@@ -227,8 +242,10 @@ insert into public.admin_private_settings (id) values (1) on conflict (id) do no
 
 alter table public.admin_private_settings enable row level security;
 
+drop policy if exists "Solo Admin lee y edita metas privadas" on public.admin_private_settings;
 create policy "Solo Admin lee y edita metas privadas"
   on public.admin_private_settings for all
+  to authenticated
   using (public.is_admin())
   with check (public.is_admin());
 
@@ -249,13 +266,17 @@ create table if not exists public.discount_codes (
 
 alter table public.discount_codes enable row level security;
 
+drop policy if exists "Solo Admin crea, edita y elimina códigos de descuento" on public.discount_codes;
 create policy "Solo Admin crea, edita y elimina códigos de descuento"
   on public.discount_codes for all
+  to authenticated
   using (public.is_admin())
   with check (public.is_admin());
 
+drop policy if exists "Cotizador público valida códigos activos" on public.discount_codes;
 create policy "Cotizador público valida códigos activos"
   on public.discount_codes for select
+  to anon, authenticated
   using (active = true);
 
 -- =====================================================================================
@@ -306,6 +327,26 @@ insert into storage.buckets (id, name, public)
 values ('gmdei-evidences', 'gmdei-evidences', true)
 on conflict (id) do nothing;
 
+-- Políticas de Storage para bucket gmdei-evidences (INSERT + SELECT + UPDATE requeridos para upsert)
+drop policy if exists "Lectura pública de evidencias gmdei" on storage.objects;
+create policy "Lectura pública de evidencias gmdei"
+  on storage.objects for select
+  to anon, authenticated
+  using (bucket_id = 'gmdei-evidences');
+
+drop policy if exists "Subida de comprobantes y archivos a gmdei-evidences" on storage.objects;
+create policy "Subida de comprobantes y archivos a gmdei-evidences"
+  on storage.objects for insert
+  to anon, authenticated
+  with check (bucket_id = 'gmdei-evidences');
+
+drop policy if exists "Actualización (upsert) de evidencias en gmdei-evidences" on storage.objects;
+create policy "Actualización (upsert) de evidencias en gmdei-evidences"
+  on storage.objects for update
+  to authenticated
+  using (bucket_id = 'gmdei-evidences')
+  with check (bucket_id = 'gmdei-evidences');
+
 -- =====================================================================================
 -- POLÍTICAS DE SEGURIDAD ROW LEVEL SECURITY (RLS)
 -- =====================================================================================
@@ -316,105 +357,180 @@ alter table public.projects enable row level security;
 alter table public.correction_logs enable row level security;
 alter table public.stage_audit_logs enable row level security;
 
--- Helper function para verificar si el usuario autenticado es Admin
-create or replace function public.is_admin()
-returns boolean
-language sql
-security definer
-stable
-as $$
-  select exists (
-    select 1 from public.profiles
-    where id = auth.uid() and role = 'admin'
-  );
-$$;
-
--- Políticas para profiles
+-- Políticas para profiles (con WITH CHECK para impedir que un cliente se auto-asigne role = 'admin')
+drop policy if exists "Clientes ven su propio perfil" on public.profiles;
 create policy "Clientes ven su propio perfil"
   on public.profiles for select
-  using (auth.uid() = id or public.is_admin());
+  to authenticated
+  using ((select auth.uid()) = id or public.is_admin());
 
+drop policy if exists "Clientes actualizan su propio perfil" on public.profiles;
 create policy "Clientes actualizan su propio perfil"
   on public.profiles for update
-  using (auth.uid() = id or public.is_admin());
+  to authenticated
+  using ((select auth.uid()) = id or public.is_admin())
+  with check (
+    public.is_admin()
+    or (
+      (select auth.uid()) = id
+      and role = 'client'
+    )
+  );
 
 -- Políticas para pricing_settings
+drop policy if exists "Tarifario visible para cotizador público" on public.pricing_settings;
 create policy "Tarifario visible para cotizador público"
   on public.pricing_settings for select
+  to anon, authenticated
   using (true);
 
+drop policy if exists "Solo admin edita tarifario global" on public.pricing_settings;
 create policy "Solo admin edita tarifario global"
   on public.pricing_settings for all
+  to authenticated
   using (public.is_admin())
   with check (public.is_admin());
 
 -- Políticas para projects
+drop policy if exists "Cliente ve únicamente su propio proyecto" on public.projects;
 create policy "Cliente ve únicamente su propio proyecto"
   on public.projects for select
+  to authenticated
   using (
-    auth.uid() = client_id
-    or lower(client_email) = lower(coalesce(auth.jwt()->>'email', ''))
+    (select auth.uid()) = client_id
+    or lower(client_email) = lower(coalesce((select auth.jwt())->>'email', ''))
     or public.is_admin()
   );
 
+drop policy if exists "Creación de proyecto al confirmar cotización o enviar a análisis humano" on public.projects;
 create policy "Creación de proyecto al confirmar cotización o enviar a análisis humano"
   on public.projects for insert
+  to anon, authenticated
   with check (
-    auth.uid() = client_id
-    or lower(client_email) = lower(coalesce(auth.jwt()->>'email', ''))
-    or public.is_admin()
-  );
-
-create policy "Cliente actualiza su propio proyecto y Admin todo"
-  on public.projects for update
-  using (
-    auth.uid() = client_id
-    or lower(client_email) = lower(coalesce(auth.jwt()->>'email', ''))
-    or public.is_admin()
-  );
-
-create policy "Solo Admin elimina proyectos"
-  on public.projects for delete
-  using (public.is_admin());
-
--- Políticas para correction_logs
-create policy "Cliente ve historial de rondas de su propio proyecto"
-  on public.correction_logs for select
-  using (
-    exists (
-      select 1 from public.projects p
-      where p.id = correction_logs.project_id
-        and (p.client_id = auth.uid() or lower(p.client_email) = lower(coalesce(auth.jwt()->>'email', '')) or public.is_admin())
+    public.is_admin()
+    or (
+      project_status in ('quoted', 'pending_human_review', 'pending_payment_validation')
+      and payment_validated = false
+      and deposit_paid = false
     )
   );
 
+drop policy if exists "Cliente actualiza su propio proyecto y Admin todo" on public.projects;
+create policy "Cliente actualiza su propio proyecto y Admin todo"
+  on public.projects for update
+  to authenticated
+  using (
+    (select auth.uid()) = client_id
+    or lower(client_email) = lower(coalesce((select auth.jwt())->>'email', ''))
+    or public.is_admin()
+  )
+  with check (
+    (select auth.uid()) = client_id
+    or lower(client_email) = lower(coalesce((select auth.jwt())->>'email', ''))
+    or public.is_admin()
+  );
+
+drop policy if exists "Solo Admin elimina proyectos" on public.projects;
+create policy "Solo Admin elimina proyectos"
+  on public.projects for delete
+  to authenticated
+  using (public.is_admin());
+
+-- Políticas para correction_logs
+drop policy if exists "Cliente ve historial de rondas de su propio proyecto" on public.correction_logs;
+create policy "Cliente ve historial de rondas de su propio proyecto"
+  on public.correction_logs for select
+  to authenticated
+  using (
+    exists (
+      select 1 from public.projects p
+      where p.id = correction_logs.project_id
+        and (
+          p.client_id = (select auth.uid())
+          or lower(p.client_email) = lower(coalesce((select auth.jwt())->>'email', ''))
+          or public.is_admin()
+        )
+    )
+  );
+
+drop policy if exists "Cliente registra ronda de corrección en su propio proyecto" on public.correction_logs;
 create policy "Cliente registra ronda de corrección en su propio proyecto"
   on public.correction_logs for insert
+  to authenticated
   with check (
     exists (
       select 1 from public.projects p
       where p.id = correction_logs.project_id
-        and (p.client_id = auth.uid() or lower(p.client_email) = lower(coalesce(auth.jwt()->>'email', '')) or public.is_admin())
+        and (
+          p.client_id = (select auth.uid())
+          or lower(p.client_email) = lower(coalesce((select auth.jwt())->>'email', ''))
+          or public.is_admin()
+        )
     )
   );
 
 -- Políticas para stage_audit_logs
+drop policy if exists "Cliente ve auditoría de su propio proyecto y Admin ve todo" on public.stage_audit_logs;
 create policy "Cliente ve auditoría de su propio proyecto y Admin ve todo"
   on public.stage_audit_logs for select
+  to authenticated
   using (
     exists (
       select 1 from public.projects p
       where p.id = stage_audit_logs.project_id
-        and (p.client_id = auth.uid() or lower(p.client_email) = lower(coalesce(auth.jwt()->>'email', '')) or public.is_admin())
+        and (
+          p.client_id = (select auth.uid())
+          or lower(p.client_email) = lower(coalesce((select auth.jwt())->>'email', ''))
+          or public.is_admin()
+        )
     )
   );
 
+drop policy if exists "Cliente o Admin registra evento de auditoría en proyecto autorizado" on public.stage_audit_logs;
 create policy "Cliente o Admin registra evento de auditoría en proyecto autorizado"
   on public.stage_audit_logs for insert
+  to authenticated
   with check (
     exists (
       select 1 from public.projects p
       where p.id = stage_audit_logs.project_id
-        and (p.client_id = auth.uid() or lower(p.client_email) = lower(coalesce(auth.jwt()->>'email', '')) or public.is_admin())
+        and (
+          p.client_id = (select auth.uid())
+          or lower(p.client_email) = lower(coalesce((select auth.jwt())->>'email', ''))
+          or public.is_admin()
+        )
     )
   );
+
+-- Función pública anónima para el calendario de disponibilidad (SOLO fechas/estados, CERO nombres)
+create or replace function public.get_public_calendar_slots()
+returns table (
+  id uuid,
+  created_at timestamptz,
+  project_status text,
+  budgeted_hours numeric,
+  worked_seconds integer,
+  work_sessions jsonb,
+  estimated_start_date text,
+  estimated_delivery_date text
+)
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select
+    p.id,
+    p.created_at,
+    p.project_status,
+    p.budgeted_hours,
+    p.worked_seconds,
+    p.work_sessions,
+    p.estimated_start_date,
+    p.estimated_delivery_date
+  from public.projects p
+  where p.project_status in ('active', 'pending_payment_validation')
+  order by p.created_at asc;
+$$;
+
+grant execute on function public.get_public_calendar_slots() to anon, authenticated;
