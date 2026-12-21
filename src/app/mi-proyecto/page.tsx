@@ -1296,6 +1296,7 @@ export default function MiProyectoPage() {
                     workedByDate={scheduleCtx.workedByDate}
                     compensatedByDate={scheduleCtx.compensatedByDate}
                     nonWorkingWorkedDates={scheduleCtx.nonWorkingWorkedDates}
+                    scheduledHoursByDate={scheduleCtx.scheduledHoursByDate}
                     dailyCapacityHours={pricing.daily_available_hours || 8}
                     saturdayHours={pricing.saturday_available_hours || 0}
                     estimatedDeliveryDateKey={targetDateKey}

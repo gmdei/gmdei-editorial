@@ -27,6 +27,20 @@ const MONTH_NAMES_ES = [
 
 const WEEKDAY_HEADERS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 
+// Paleta diferenciada para numeración anónima de proyectos (#1, #2, #3...) sin revelar nombres
+const PROJECT_NUMBER_PALETTE = [
+  { bg: 'bg-[#07517A]', soft: 'bg-[#E1EFF7] text-[#07517A] border-[#07517A]/35' },
+  { bg: 'bg-[#6D28D9]', soft: 'bg-[#EFE9FE] text-[#5B21B6] border-[#7C3AED]/35' },
+  { bg: 'bg-[#0F766E]', soft: 'bg-[#E0F5F2] text-[#0F766E] border-[#0F766E]/35' },
+  { bg: 'bg-[#C2410C]', soft: 'bg-[#FFECE4] text-[#9A3412] border-[#C2410C]/35' },
+  { bg: 'bg-[#1D4ED8]', soft: 'bg-[#E6EEFE] text-[#1E40AF] border-[#1D4ED8]/35' },
+];
+
+function getProjectBadgeColors(projectNumber: number) {
+  const idx = Math.max(0, projectNumber - 1) % PROJECT_NUMBER_PALETTE.length;
+  return PROJECT_NUMBER_PALETTE[idx];
+}
+
 interface AvailabilityCalendarDRProps {
   activeProjectsWindows: Array<{
     startKey: string;
@@ -37,6 +51,7 @@ interface AvailabilityCalendarDRProps {
   workedByDate?: Record<string, number>;
   compensatedByDate?: Record<string, number>;
   nonWorkingWorkedDates?: Record<string, number>;
+  scheduledHoursByDate?: Record<string, number>;
   dailyCapacityHours?: number;
   saturdayHours?: number;
   estimatedDeliveryDateKey?: string;
@@ -70,6 +85,7 @@ export default function AvailabilityCalendarDR({
   workedByDate = {},
   compensatedByDate = {},
   nonWorkingWorkedDates = {},
+  scheduledHoursByDate,
   dailyCapacityHours = 8,
   saturdayHours = 0,
   estimatedDeliveryDateKey,
@@ -109,6 +125,7 @@ export default function AvailabilityCalendarDR({
         workedByDate,
         compensatedByDate,
         nonWorkingWorkedDates,
+        scheduledHoursByDate,
         dailyCapacityHours,
         saturdayHours,
         todayKey,
@@ -120,11 +137,58 @@ export default function AvailabilityCalendarDR({
       workedByDate,
       compensatedByDate,
       nonWorkingWorkedDates,
+      scheduledHoursByDate,
       dailyCapacityHours,
       saturdayHours,
       todayKey,
     ]
   );
+
+  // Detectar el próximo día laborable con horas disponibles (buscando en el mes actual y los 2 siguientes)
+  const nextAvailableSlot = useMemo(() => {
+    if (!todayKey) return null;
+    const baseYear = Number(todayKey.slice(0, 4)) || viewYear;
+    const baseMonth = (Number(todayKey.slice(5, 7)) || viewMonth + 1) - 1;
+    for (let offset = 0; offset < 4; offset++) {
+      const mTotal = baseMonth + offset;
+      const y = baseYear + Math.floor(mTotal / 12);
+      const m = mTotal % 12;
+      const monthDays = buildMonthAvailabilityDR({
+        year: y,
+        monthIndex: m,
+        activeProjectsWindows: numberedWindows,
+        workedByDate,
+        compensatedByDate,
+        nonWorkingWorkedDates,
+        scheduledHoursByDate,
+        dailyCapacityHours,
+        saturdayHours,
+        todayKey,
+      });
+      const candidate = monthDays.find(
+        (d) => d.dateKey >= todayKey && d.isWorkingDay && d.estimatedAvailableHours >= 0.5
+      );
+      if (candidate) {
+        return {
+          dateKey: candidate.dateKey,
+          availableHours: candidate.estimatedAvailableHours,
+          isFullDayFree: candidate.occupancyLevel === 'free',
+        };
+      }
+    }
+    return null;
+  }, [
+    todayKey,
+    viewYear,
+    viewMonth,
+    numberedWindows,
+    workedByDate,
+    compensatedByDate,
+    nonWorkingWorkedDates,
+    scheduledHoursByDate,
+    dailyCapacityHours,
+    saturdayHours,
+  ]);
 
   const monthHolidays = useMemo(() => {
     const all = getDominicanRepublicHolidays(viewYear);
@@ -233,6 +297,12 @@ export default function AvailabilityCalendarDR({
             <Clock className="h-3 w-3" aria-hidden="true" />
             Lun–Vie{saturdayHours > 0 ? ` · Sáb ${saturdayHours}h` : ' (Sin feriados RD)'}
           </span>
+          {nextAvailableSlot && (
+            <span className="mt-1 inline-flex items-center gap-1 rounded-md bg-[#E8F2ED] px-2 py-0.5 text-[10px] font-bold text-[#1E634B]">
+              Próximo cupo: {formatShortDayMonth(nextAvailableSlot.dateKey)} ·{' '}
+              {nextAvailableSlot.availableHours}h libres
+            </span>
+          )}
           {totalCompensatedHoursThisMonth > 0 && (
             <span className="mt-0.5 block text-[10px] font-bold text-[#7C3AED]">
               Compensación no laborable activa: {totalCompensatedHoursThisMonth}h
@@ -271,26 +341,31 @@ export default function AvailabilityCalendarDR({
             </span>
           </div>
           <div className="flex flex-wrap gap-2">
-            {numberedWindows.map((win) => (
-              <div
-                key={`slot-${win.projectNumber}`}
-                className="inline-flex items-center gap-2 rounded-lg border border-[#7C3AED]/30 bg-white px-2.5 py-1.5 text-[11px]"
-              >
-                <span className="flex h-5 min-w-[24px] items-center justify-center rounded-md bg-[#7C3AED] px-1.5 font-mono text-[10px] font-extrabold text-white">
-                  #{win.projectNumber}
-                </span>
-                <span className="font-semibold text-[#193847]">
-                  {win.status === 'in_progress'
-                    ? 'En curso'
-                    : win.status === 'awaiting_client'
-                    ? 'Esp. respuesta'
-                    : `Inicia ${formatShortDayMonth(win.startKey)}`}
-                </span>
-                <span className="rounded bg-[#F5F3FF] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#6D28D9]">
-                  Entrega: {formatShortDayMonth(win.endKey)}
-                </span>
-              </div>
-            ))}
+            {numberedWindows.map((win) => {
+              const palette = getProjectBadgeColors(win.projectNumber);
+              return (
+                <div
+                  key={`slot-${win.projectNumber}`}
+                  className="inline-flex items-center gap-2 rounded-lg border border-[#DCE4E4] bg-white px-2.5 py-1.5 text-[11px]"
+                >
+                  <span
+                    className={`flex h-5 min-w-[24px] items-center justify-center rounded-md px-1.5 font-mono text-[10px] font-extrabold text-white ${palette.bg}`}
+                  >
+                    #{win.projectNumber}
+                  </span>
+                  <span className="font-semibold text-[#193847]">
+                    {win.status === 'in_progress'
+                      ? 'En curso'
+                      : win.status === 'awaiting_client'
+                      ? 'Esp. respuesta'
+                      : `Inicia ${formatShortDayMonth(win.startKey)}`}
+                  </span>
+                  <span className="rounded bg-[#F5F3FF] px-1.5 py-0.5 font-mono text-[10px] font-bold text-[#6D28D9]">
+                    {formatShortDayMonth(win.startKey)} → {formatShortDayMonth(win.endKey)}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
@@ -316,6 +391,11 @@ export default function AvailabilityCalendarDR({
             );
             const hasQueueDelivery = d.deliveryProjectNumbers.length > 0;
             const deliveryTag = d.deliveryProjectNumbers.map((n) => `#${n}`).join(',');
+            const isPastDay = Boolean(todayKey && d.dateKey < todayKey);
+            const isFullOccupied = d.isWorkingDay && d.occupancyLevel === 'full';
+            const isPartialOccupied = d.isWorkingDay && d.occupancyLevel === 'partial';
+            const isFreeWorkingDay = d.isWorkingDay && d.occupancyLevel === 'free';
+            const occupancyPct = Math.round((d.occupancyRatio || 0) * 100);
 
             const tooltipParts: string[] = [];
             if (d.holiday) {
@@ -323,16 +403,24 @@ export default function AvailabilityCalendarDR({
             } else if (!d.isWorkingDay) {
               tooltipParts.push('Día no laborable');
             } else {
-              tooltipParts.push(`${d.estimatedAvailableHours}h disponibles`);
+              if (isFullOccupied) {
+                tooltipParts.push('Día completamente ocupado (0h disponibles)');
+              } else if (isPartialOccupied) {
+                tooltipParts.push(
+                  `Ocupado parcialmente (${d.occupiedHoursOnDay}h ocup. · ${d.estimatedAvailableHours}h disponibles)`
+                );
+              } else {
+                tooltipParts.push(`Día libre · ${d.estimatedAvailableHours}h disponibles`);
+              }
               if (d.workedHoursOnDay > 0) {
-                tooltipParts.push(`-${d.workedHoursOnDay}h trabajadas hoy`);
+                tooltipParts.push(`-${d.workedHoursOnDay}h trabajadas`);
               }
               if (d.compensatedHoursOnDay > 0) {
                 tooltipParts.push(`-${d.compensatedHoursOnDay}h compensadas de día no laborable`);
               }
               if (d.activeProjectsCount > 0) {
                 tooltipParts.push(
-                  `Proyectos activos: ${d.activeProjectNumbers.map((n) => `#${n}`).join(', ')}`
+                  `Proyectos asignados: ${d.activeProjectNumbers.map((n) => `#${n}`).join(', ')}`
                 );
               }
             }
@@ -345,27 +433,50 @@ export default function AvailabilityCalendarDR({
               tooltipParts.push(`Fecha de entrega proyecto ${deliveryTag}`);
             }
 
+            // Sombreado diagonal sutil en días 100 % ocupados por proyectos para distinguirlos de un vistazo
+            const occupiedShadeStyle: React.CSSProperties | undefined =
+              isFullOccupied && !isOwnDelivery
+                ? {
+                    backgroundImage:
+                      'repeating-linear-gradient(-45deg, rgba(7,81,122,0.11), rgba(7,81,122,0.11) 6px, rgba(226,238,247,0.92) 6px, rgba(226,238,247,0.92) 12px)',
+                  }
+                : isPartialOccupied && !isOwnDelivery && !hasQueueDelivery
+                ? {
+                    backgroundImage:
+                      'linear-gradient(180deg, rgba(254,243,199,0.65) 0%, rgba(255,251,235,0.95) 100%)',
+                  }
+                : undefined;
+
+            const cellClassName = isOwnDelivery
+              ? 'border-2 border-[#28765A] bg-[#E8F2ED] ring-1 ring-[#28765A]'
+              : hasQueueDelivery
+              ? 'border-2 border-[#7C3AED] bg-[#EFE9FE] ring-1 ring-[#7C3AED]/40'
+              : d.holiday
+              ? 'border-[#E93416]/40 bg-[#FFF5F2]'
+              : !d.isWorkingDay
+              ? d.nonWorkingExtraHours > 0
+                ? 'border-amber-300 bg-amber-50/70'
+                : 'border-slate-200 bg-slate-100/80 opacity-65'
+              : isFullOccupied
+              ? d.isToday
+                ? 'border-2 border-[#07517A] bg-[#DCEAF5] ring-1 ring-[#07517A]/30'
+                : 'border-[#07517A]/45 bg-[#E2EEF7]'
+              : isPartialOccupied
+              ? d.isToday
+                ? 'border-2 border-[#07517A] bg-[#FEF5E2]'
+                : 'border-amber-400/75 bg-[#FEF7E6]'
+              : d.isToday
+              ? 'border-2 border-[#07517A] bg-[#EFF8F4]'
+              : 'border-[#28765A]/30 bg-[#F4FBF7]';
+
             return (
               <div
                 key={d.dateKey}
                 title={tooltipParts.join(' · ')}
+                style={occupiedShadeStyle}
                 className={`flex flex-col justify-between rounded-lg border p-1.5 text-left transition ${
-                  compact ? 'min-h-[60px]' : 'min-h-[76px]'
-                } ${
-                  isOwnDelivery
-                    ? 'border-2 border-[#28765A] bg-[#E8F2ED] ring-1 ring-[#28765A]'
-                    : hasQueueDelivery
-                    ? 'border-2 border-[#7C3AED] bg-[#F5F3FF] ring-1 ring-[#7C3AED]/40'
-                    : d.holiday
-                    ? 'border-[#E93416]/40 bg-[#FFF5F2]'
-                    : !d.isWorkingDay
-                    ? d.nonWorkingExtraHours > 0
-                      ? 'border-amber-300 bg-amber-50/70'
-                      : 'border-slate-200 bg-slate-100/80 opacity-65'
-                    : d.isToday
-                    ? 'border-2 border-[#07517A] bg-[#F0F6FA]'
-                    : 'border-[#DCE4E4] bg-white'
-                }`}
+                  compact ? 'min-h-[66px]' : 'min-h-[84px]'
+                } ${cellClassName} ${isPastDay && !d.isToday ? 'opacity-70' : ''}`}
               >
                 <div className="flex items-center justify-between gap-0.5">
                   <span
@@ -375,7 +486,11 @@ export default function AvailabilityCalendarDR({
                         : isOwnDelivery
                         ? 'text-[#1E634B]'
                         : hasQueueDelivery
-                        ? 'text-[#6D28D9]'
+                        ? 'text-[#5B21B6]'
+                        : isFullOccupied
+                        ? 'text-[#07517A]'
+                        : isPartialOccupied
+                        ? 'text-amber-950'
                         : 'text-[#07517A]'
                     }`}
                   >
@@ -393,6 +508,14 @@ export default function AvailabilityCalendarDR({
                     <span className="rounded bg-[#07517A] px-1 text-[8px] font-bold text-white">
                       HOY
                     </span>
+                  ) : isFullOccupied ? (
+                    <span className="rounded bg-[#07517A]/85 px-1 text-[7px] font-extrabold uppercase text-white">
+                      OCUP.
+                    </span>
+                  ) : isFreeWorkingDay && !isPastDay ? (
+                    <span className="rounded bg-[#28765A]/15 px-1 text-[7px] font-extrabold uppercase text-[#1E634B]">
+                      LIBRE
+                    </span>
                   ) : null}
                 </div>
 
@@ -409,7 +532,7 @@ export default function AvailabilityCalendarDR({
                   </div>
                 ) : !d.isWorkingDay ? (
                   <div className="space-y-0.5">
-                    <span className="block text-[9px] text-slate-400">Libre</span>
+                    <span className="block text-[9px] text-slate-400">No lab.</span>
                     {d.nonWorkingExtraHours > 0 && (
                       <span className="block rounded bg-amber-200 px-1 font-mono text-[8px] font-bold text-amber-950">
                         +{d.nonWorkingExtraHours}h comp.
@@ -417,10 +540,40 @@ export default function AvailabilityCalendarDR({
                     )}
                   </div>
                 ) : (
-                  <div className="space-y-0.5">
-                    <span className="block font-mono text-[9px] font-bold text-[#1E634B]">
-                      {d.estimatedAvailableHours}h disp.
-                    </span>
+                  <div className="space-y-1">
+                    {/* Barra visual de ocupación del día (azul = lleno, ámbar = parcial, verde = libre) */}
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/80 ring-1 ring-black/5">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          isFullOccupied
+                            ? 'bg-[#07517A]'
+                            : isPartialOccupied
+                            ? 'bg-amber-500'
+                            : 'bg-[#28765A]/30'
+                        }`}
+                        style={{ width: `${isFreeWorkingDay ? 0 : Math.max(12, occupancyPct)}%` }}
+                      />
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-0.5">
+                      <span
+                        className={`font-mono text-[9px] font-extrabold ${
+                          isFullOccupied
+                            ? 'text-[#A23A1F]'
+                            : isPartialOccupied
+                            ? 'text-amber-900'
+                            : 'text-[#1E634B]'
+                        }`}
+                      >
+                        {isFullOccupied ? '0h disp.' : `${d.estimatedAvailableHours}h disp.`}
+                      </span>
+                      {isPartialOccupied && d.occupiedHoursOnDay > 0 && (
+                        <span className="font-mono text-[7px] font-bold text-amber-800">
+                          {d.occupiedHoursOnDay}h oc.
+                        </span>
+                      )}
+                    </div>
+
                     {d.workedHoursOnDay > 0 && (
                       <span className="block font-mono text-[8px] font-bold text-[#07517A]">
                         -{d.workedHoursOnDay}h trab.
@@ -432,9 +585,19 @@ export default function AvailabilityCalendarDR({
                       </span>
                     )}
                     {d.activeProjectsCount > 0 && (
-                      <span className="block truncate rounded bg-[#F0F6FA] px-1 font-mono text-[8px] font-bold text-[#07517A]">
-                        {d.activeProjectNumbers.map((n) => `#${n}`).join(' ')}
-                      </span>
+                      <div className="flex flex-wrap gap-0.5">
+                        {d.activeProjectNumbers.map((num) => {
+                          const pCol = getProjectBadgeColors(num);
+                          return (
+                            <span
+                              key={`${d.dateKey}-p-${num}`}
+                              className={`rounded border px-1 font-mono text-[8px] font-extrabold leading-tight ${pCol.soft}`}
+                            >
+                              #{num}
+                            </span>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 )}
@@ -447,21 +610,35 @@ export default function AvailabilityCalendarDR({
       {/* Leyenda y Feriados Oficiales de Santo Domingo en este mes */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EEF2F6] pt-3 text-[11px]">
         <div className="flex flex-wrap items-center gap-3 text-[#526C7A]">
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[#07517A]">
+            <span
+              className="h-3 w-3 rounded-xs border border-[#07517A]/60"
+              style={{
+                backgroundImage:
+                  'repeating-linear-gradient(-45deg, rgba(7,81,122,0.22), rgba(7,81,122,0.22) 3px, #E2EEF7 3px, #E2EEF7 6px)',
+              }}
+            />
+            Ocupado (0h)
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
+            <span className="h-3 w-3 rounded-xs border border-amber-400 bg-[#FEF5E2]" />
+            Parcial (con horas)
+          </span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-[#1E634B]">
+            <span className="h-3 w-3 rounded-xs border border-[#28765A]/45 bg-[#F4FBF7]" />
+            Día libre
+          </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-xs border border-[#7C3AED] bg-[#F5F3FF]" />
+            <span className="h-3 w-3 rounded-xs border border-[#7C3AED] bg-[#EFE9FE]" />
             Entrega (#1, #2…)
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-xs border border-[#28765A] bg-[#E8F2ED]" />
+            <span className="h-3 w-3 rounded-xs border border-[#28765A] bg-[#E8F2ED]" />
             Tu entrega estimada
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-xs border border-[#E93416] bg-[#FFF5F2]" />
+            <span className="h-3 w-3 rounded-xs border border-[#E93416] bg-[#FFF5F2]" />
             Feriado Santo Domingo
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2.5 w-2.5 rounded-xs border border-[#07517A] bg-[#F0F6FA]" />
-            Hoy
           </span>
         </div>
 

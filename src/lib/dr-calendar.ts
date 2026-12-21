@@ -35,6 +35,10 @@ export interface CalendarDayInfo {
   dailyCapacityHours: number;
   workedHoursOnDay: number; // Horas trabajadas registradas ese mismo día
   compensatedHoursOnDay: number; // Horas compensadas de días no laborables previos / horas extra
+  scheduledHoursOnDay: number; // Horas reservadas por proyectos en cola ese día
+  occupiedHoursOnDay: number; // Total horas ocupadas (trabajadas + compensadas + reservadas)
+  occupancyRatio: number; // 0 a 1 (porcentaje visual de ocupación del día)
+  occupancyLevel: 'free' | 'partial' | 'full';
   nonWorkingExtraHours: number; // Horas trabajadas en día no laborable (se compensan en días siguientes)
   estimatedAvailableHours: number;
   isToday: boolean;
@@ -68,6 +72,7 @@ export interface QueueScheduleResult {
   workedByDate: Record<string, number>;
   compensatedByDate: Record<string, number>;
   nonWorkingWorkedDates: Record<string, number>;
+  scheduledHoursByDate: Record<string, number>;
 }
 
 export function toDateKey(date: Date): string {
@@ -385,6 +390,7 @@ export function scheduleProjectQueueDR(params: {
   let cascadeCursor = new Date(today.getTime());
   const windows: ScheduledProjectWindow[] = [];
   const byProjectId: Record<string, ProjectScheduleAssignment> = {};
+  const scheduledHoursByDate: Record<string, number> = {};
 
   queueEligible.forEach((proj, index) => {
     const projectNumber = index + 1;
@@ -442,6 +448,9 @@ export function scheduleProjectQueueDR(params: {
           }
           const consume = Math.min(avail, remainingHours);
           dayRemainingCapacity.set(key, Math.max(0, Number((avail - consume).toFixed(2))));
+          scheduledHoursByDate[key] = Number(
+            ((scheduledHoursByDate[key] || 0) + consume).toFixed(2)
+          );
           remainingHours = Number((remainingHours - consume).toFixed(2));
           endDateKey = key;
           workingDaysUsed += 1;
@@ -490,6 +499,7 @@ export function scheduleProjectQueueDR(params: {
     workedByDate,
     compensatedByDate,
     nonWorkingWorkedDates,
+    scheduledHoursByDate,
   };
 }
 
@@ -611,6 +621,7 @@ export function buildMonthAvailabilityDR(params: {
   workedByDate?: Record<string, number>;
   compensatedByDate?: Record<string, number>;
   nonWorkingWorkedDates?: Record<string, number>;
+  scheduledHoursByDate?: Record<string, number>;
   dailyCapacityHours?: number;
   saturdayHours?: number;
   hoursPerActiveProjectPerDay?: number;
@@ -623,11 +634,16 @@ export function buildMonthAvailabilityDR(params: {
     workedByDate = {},
     compensatedByDate = {},
     nonWorkingWorkedDates = {},
+    scheduledHoursByDate,
     dailyCapacityHours = 8,
     saturdayHours = 0,
     hoursPerActiveProjectPerDay = 2.5,
     todayKey = '',
   } = params;
+
+  const hasExactScheduledMap = Boolean(
+    scheduledHoursByDate && Object.keys(scheduledHoursByDate).length > 0
+  );
 
   const holidayMap = getDRHolidayMapForYears([year]);
   const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
@@ -647,6 +663,7 @@ export function buildMonthAvailabilityDR(params: {
     const workedHoursOnDay = Number((workedByDate[dateKey] || 0).toFixed(1));
     const compensatedHoursOnDay = Number((compensatedByDate[dateKey] || 0).toFixed(1));
     const nonWorkingExtraHours = Number((nonWorkingWorkedDates[dateKey] || 0).toFixed(1));
+    const rawScheduledHours = Number((scheduledHoursByDate?.[dateKey] || 0).toFixed(1));
 
     const activeProjectNumbers: number[] = [];
     const deliveryProjectNumbers: number[] = [];
@@ -668,18 +685,46 @@ export function buildMonthAvailabilityDR(params: {
     const activeCount = activeProjectNumbers.length;
 
     // Restar las horas efectivamente trabajadas ese día + compensaciones de no laborables
-    // y carga planificada de los proyectos asignados
+    // y horas reales reservadas por proyectos en cascada
     let availableHours = 0;
-    if (isWorkingDay) {
+    let occupiedHoursOnDay = 0;
+    let scheduledHoursOnDay = rawScheduledHours;
+    let occupancyRatio = 0;
+    let occupancyLevel: 'free' | 'partial' | 'full' = 'free';
+
+    if (isWorkingDay && cap > 0) {
       const actualLoggedDeduction = workedHoursOnDay + compensatedHoursOnDay;
-      const plannedDeduction = activeCount * hoursPerActiveProjectPerDay;
-      // En días pasados/hoy con trabajo registrado restamos directamente lo trabajado + compensado;
-      // en días futuros restamos compensaciones + carga proyectada de proyectos
-      const effectiveDeduction =
-        actualLoggedDeduction > 0
-          ? Math.max(actualLoggedDeduction, Math.min(cap, actualLoggedDeduction + Math.max(0, activeCount - 1) * 1.5))
-          : plannedDeduction;
-      availableHours = Math.max(0, Number((cap - effectiveDeduction).toFixed(1)));
+      let effectiveDeduction = 0;
+
+      if (hasExactScheduledMap) {
+        // scheduleProjectQueueDR ya calcula scheduledHoursByDate sobre la capacidad restante del día
+        effectiveDeduction = actualLoggedDeduction + rawScheduledHours;
+        // Si un proyecto activo abarca este día en el pasado (sin registro de horas), marcarlo ocupado
+        if (effectiveDeduction <= 0.05 && activeCount > 0 && todayKey && dateKey < todayKey) {
+          effectiveDeduction = cap;
+        }
+      } else {
+        const plannedDeduction =
+          activeCount > 0 ? Math.min(cap, Math.max(cap * 0.75, activeCount * hoursPerActiveProjectPerDay)) : 0;
+        scheduledHoursOnDay = Number(plannedDeduction.toFixed(1));
+        effectiveDeduction =
+          actualLoggedDeduction > 0
+            ? Math.max(
+                actualLoggedDeduction,
+                Math.min(cap, actualLoggedDeduction + Math.max(0, activeCount - 1) * 1.5)
+              )
+            : plannedDeduction;
+      }
+
+      occupiedHoursOnDay = Math.min(cap, Number(effectiveDeduction.toFixed(1)));
+      availableHours = Math.max(0, Number((cap - occupiedHoursOnDay).toFixed(1)));
+      occupancyRatio = Math.min(1, Number((occupiedHoursOnDay / cap).toFixed(2)));
+      occupancyLevel =
+        availableHours <= 0.1
+          ? 'full'
+          : occupiedHoursOnDay > 0.1 || activeCount > 0
+          ? 'partial'
+          : 'free';
     }
 
     result.push({
@@ -697,6 +742,10 @@ export function buildMonthAvailabilityDR(params: {
       dailyCapacityHours: cap,
       workedHoursOnDay,
       compensatedHoursOnDay,
+      scheduledHoursOnDay,
+      occupiedHoursOnDay,
+      occupancyRatio,
+      occupancyLevel,
       nonWorkingExtraHours,
       estimatedAvailableHours: availableHours,
       isToday: dateKey === todayKey,

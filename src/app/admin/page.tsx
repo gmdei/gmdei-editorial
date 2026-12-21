@@ -3728,6 +3728,7 @@ export default function AdminDashboardPage() {
                 workedByDate={adminSchedule.workedByDate}
                 compensatedByDate={adminSchedule.compensatedByDate}
                 nonWorkingWorkedDates={adminSchedule.nonWorkingWorkedDates}
+                scheduledHoursByDate={adminSchedule.scheduledHoursByDate}
                 dailyCapacityHours={pricing.daily_available_hours ?? 8}
                 saturdayHours={pricing.saturday_available_hours ?? 0}
                 estimatedDeliveryDateKey={

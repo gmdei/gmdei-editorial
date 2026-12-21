@@ -129,6 +129,7 @@ export default function DynamicQuoter() {
     workedByDate: {},
     compensatedByDate: {},
     nonWorkingWorkedDates: {},
+    scheduledHoursByDate: {},
   });
 
   // ETAPA 3: Confirmación estricta del depósito del 50 % + Foto de transferencia
@@ -2254,6 +2255,7 @@ export default function DynamicQuoter() {
             workedByDate={calendarSchedule.workedByDate}
             compensatedByDate={calendarSchedule.compensatedByDate}
             nonWorkingWorkedDates={calendarSchedule.nonWorkingWorkedDates}
+            scheduledHoursByDate={calendarSchedule.scheduledHoursByDate}
             dailyCapacityHours={pricing.daily_available_hours || 8}
             saturdayHours={pricing.saturday_available_hours || 0}
             estimatedDeliveryDateKey={deliveryProjection.estimatedDeliveryDateKey}
