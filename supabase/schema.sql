@@ -702,3 +702,130 @@ end;
 $$;
 
 grant execute on function public.apply_discount_to_emitted_quote(text, text, text, numeric, text, numeric, numeric, numeric) to anon, authenticated;
+
+-- =====================================================================================
+-- RPC PÚBLICO SEGURO: REGISTRAR COTIZACIÓN O COMPROBANTE DEL 50 % DESDE CLIENTE ANÓNIMO
+-- =====================================================================================
+-- Garantiza que las cotizaciones emitidas y comprobantes del 50 % siempre se guarden en
+-- Supabase aunque el cliente todavía no haya iniciado sesión, sin permitir validar pagos
+-- ni modificar proyectos ya aprobados/activos.
+create or replace function public.upsert_client_quote_or_payment(p_payload jsonb)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_code text := upper(trim(coalesce(p_payload->>'code', '')));
+  v_status text := coalesce(p_payload->>'project_status', 'quoted');
+  v_existing public.projects%rowtype;
+  v_proj_id uuid;
+begin
+  if v_code = '' then
+    raise exception 'Código de proyecto requerido.';
+  end if;
+
+  if v_status not in ('quoted', 'pending_human_review', 'pending_payment_validation') then
+    v_status := 'quoted';
+  end if;
+
+  select * into v_existing from public.projects where upper(code) = v_code limit 1;
+  if found and v_existing.payment_validated = true then
+    raise exception 'Este proyecto ya tiene el 50 %% validado y no puede sobrescribirse públicamente.';
+  end if;
+
+  insert into public.projects (
+    code, client_name, client_email, client_phone, book_title, book_size,
+    entry_condition, entry_level_badge, detected_pages, detected_images,
+    wants_image_editing, images_to_add, detected_tables, table_specifications,
+    include_ebook_fluid_layout, detected_specs, client_specs, specs_match,
+    project_status, correction_channel, currency, exchange_rate,
+    discount_type, discount_value, discount_reason, discount_amount_applied,
+    total_cost, deposit_50, deposit_paid, balance_paid,
+    payment_amount_reported, payment_proof_url, payment_proof_name,
+    payment_submitted_at, payment_validated, signature_data_url, signed_at,
+    current_stage, budgeted_hours, estimated_start_date, estimated_delivery_date,
+    stages_state, extra_addendums, updated_at
+  ) values (
+    v_code,
+    coalesce(p_payload->>'client_name', 'Cliente gmDEI'),
+    coalesce(p_payload->>'client_email', ''),
+    coalesce(p_payload->>'client_phone', ''),
+    coalesce(p_payload->>'book_title', 'Obra Editorial'),
+    coalesce(p_payload->>'book_size', '15 x 21 cm (Estándar Editorial)'),
+    coalesce(p_payload->>'entry_condition', 'word_ready'),
+    coalesce(p_payload->>'entry_level_badge', '+4'),
+    coalesce((p_payload->>'detected_pages')::int, 120),
+    coalesce((p_payload->>'detected_images')::int, 0),
+    coalesce((p_payload->>'wants_image_editing')::boolean, false),
+    coalesce((p_payload->>'images_to_add')::int, 0),
+    coalesce((p_payload->>'detected_tables')::int, 0),
+    coalesce(p_payload->>'table_specifications', ''),
+    coalesce((p_payload->>'include_ebook_fluid_layout')::boolean, false),
+    coalesce(p_payload->'detected_specs', '{}'::jsonb),
+    coalesce(p_payload->'client_specs', '{}'::jsonb),
+    coalesce((p_payload->>'specs_match')::boolean, true),
+    v_status,
+    coalesce(p_payload->>'correction_channel', 'whatsapp'),
+    coalesce(p_payload->>'currency', 'DOP'),
+    coalesce((p_payload->>'exchange_rate')::numeric, 1),
+    coalesce(p_payload->>'discount_type', 'none'),
+    coalesce((p_payload->>'discount_value')::numeric, 0),
+    coalesce(p_payload->>'discount_reason', ''),
+    coalesce((p_payload->>'discount_amount_applied')::numeric, 0),
+    coalesce((p_payload->>'total_cost')::numeric, 0),
+    coalesce((p_payload->>'deposit_50')::numeric, 0),
+    false,
+    false,
+    coalesce((p_payload->>'payment_amount_reported')::numeric, 0),
+    coalesce(p_payload->>'payment_proof_url', ''),
+    coalesce(p_payload->>'payment_proof_name', ''),
+    nullif(p_payload->>'payment_submitted_at', '')::timestamptz,
+    false,
+    coalesce(p_payload->>'signature_data_url', ''),
+    nullif(p_payload->>'signed_at', '')::timestamptz,
+    least(3, greatest(1, coalesce((p_payload->>'current_stage')::int, 3))),
+    coalesce((p_payload->>'budgeted_hours')::numeric, 16),
+    coalesce(p_payload->>'estimated_start_date', ''),
+    coalesce(p_payload->>'estimated_delivery_date', ''),
+    coalesce(p_payload->'stages_state', '[]'::jsonb),
+    coalesce(p_payload->'extra_addendums', '[]'::jsonb),
+    now()
+  )
+  on conflict (code) do update set
+    client_name = excluded.client_name,
+    client_email = excluded.client_email,
+    client_phone = excluded.client_phone,
+    book_title = excluded.book_title,
+    book_size = excluded.book_size,
+    detected_pages = excluded.detected_pages,
+    detected_images = excluded.detected_images,
+    detected_tables = excluded.detected_tables,
+    include_ebook_fluid_layout = excluded.include_ebook_fluid_layout,
+    detected_specs = excluded.detected_specs,
+    client_specs = excluded.client_specs,
+    specs_match = excluded.specs_match,
+    project_status = excluded.project_status,
+    correction_channel = excluded.correction_channel,
+    currency = excluded.currency,
+    exchange_rate = excluded.exchange_rate,
+    discount_type = excluded.discount_type,
+    discount_value = excluded.discount_value,
+    discount_reason = excluded.discount_reason,
+    discount_amount_applied = excluded.discount_amount_applied,
+    total_cost = excluded.total_cost,
+    deposit_50 = excluded.deposit_50,
+    payment_amount_reported = excluded.payment_amount_reported,
+    payment_proof_url = case when excluded.payment_proof_url <> '' then excluded.payment_proof_url else public.projects.payment_proof_url end,
+    payment_proof_name = case when excluded.payment_proof_name <> '' then excluded.payment_proof_name else public.projects.payment_proof_name end,
+    payment_submitted_at = coalesce(excluded.payment_submitted_at, public.projects.payment_submitted_at),
+    current_stage = excluded.current_stage,
+    stages_state = excluded.stages_state,
+    updated_at = now()
+  returning id into v_proj_id;
+
+  return v_proj_id::text;
+end;
+$$;
+
+grant execute on function public.upsert_client_quote_or_payment(jsonb) to anon, authenticated;

@@ -82,46 +82,83 @@ export default function ValidarPagoMovilPage() {
 
   useEffect(() => {
     let mounted = true;
-    hydrateSupabaseAuthSession().then((verified) => {
-      if (mounted && verified && verified.role === 'admin') {
-        setSession(verified);
+
+    const parseUrlFallback = (): { code: string; meta: CompactHashMeta } => {
+      const params = new URLSearchParams(window.location.search);
+      const queryCode = (params.get('codigo') || '').trim();
+      const qMonto = Number(params.get('monto') || '0');
+      const qReportado = Number(params.get('reportado') || '0');
+      const qMoneda = (params.get('moneda') || '').toUpperCase() as CurrencyCode;
+      const qAutor = params.get('autor') || '';
+      const qLibro = params.get('libro') || '';
+      const qTel = params.get('tel') || '';
+      const qProof = params.get('proof') || '';
+
+      let parsedHash: CompactHashMeta = {};
+      if (window.location.hash && window.location.hash.length > 1) {
+        try {
+          const raw = window.location.hash.slice(1).replace(/-/g, '+').replace(/_/g, '/');
+          const padded = raw + '='.repeat((4 - (raw.length % 4)) % 4);
+          const jsonStr = decodeURIComponent(atob(padded));
+          parsedHash = JSON.parse(jsonStr) as CompactHashMeta;
+        } catch {
+          parsedHash = {};
+        }
       }
-    });
-    const unsub = subscribeSupabaseAuthChanges((next) => {
-      if (mounted) {
-        setSession(next && next.role === 'admin' ? next : null);
-      }
-    });
+
+      const merged: CompactHashMeta = {
+        code: queryCode || parsedHash.code || '',
+        cn: qAutor || parsedHash.cn || '',
+        cp: qTel || parsedHash.cp || '',
+        ce: parsedHash.ce || '',
+        bt: qLibro || parsedHash.bt || '',
+        cur: (qMoneda || parsedHash.cur || 'DOP') as CurrencyCode,
+        dep: qMonto > 0 ? qMonto : parsedHash.dep || 0,
+        rep: qReportado > 0 ? qReportado : parsedHash.rep || qMonto || 0,
+        pn: parsedHash.pn || '',
+        pu: qProof || parsedHash.pu || '',
+      };
+      return { code: merged.code || '', meta: merged };
+    };
 
     const loadTarget = async () => {
       setIsLoading(true);
       try {
-        const params = new URLSearchParams(window.location.search);
-        const queryCode = (params.get('codigo') || '').trim();
-        let parsedHash: CompactHashMeta | null = null;
-
-        if (window.location.hash && window.location.hash.length > 1) {
-          try {
-            const raw = window.location.hash.slice(1);
-            const jsonStr = decodeURIComponent(atob(raw));
-            parsedHash = JSON.parse(jsonStr) as CompactHashMeta;
-            setHashFallback(parsedHash);
-          } catch {
-            parsedHash = null;
-          }
+        const verified = await hydrateSupabaseAuthSession();
+        if (mounted && verified && verified.role === 'admin') {
+          setSession(verified);
         }
 
-        const effectiveCode = queryCode || parsedHash?.code || '';
-        setProjectCode(effectiveCode);
+        const { code: effectiveCode, meta } = parseUrlFallback();
+        if (mounted) {
+          setHashFallback(meta);
+          setProjectCode(effectiveCode);
+        }
 
         if (effectiveCode) {
           const found = await fetchProjectByCode(effectiveCode);
-          setProject(found);
+          if (mounted && found) {
+            setProject(found);
+          }
         }
       } finally {
-        setIsLoading(false);
+        if (mounted) setIsLoading(false);
       }
     };
+
+    const unsub = subscribeSupabaseAuthChanges((next) => {
+      if (!mounted) return;
+      const isAdm = Boolean(next && next.role === 'admin');
+      setSession(isAdm ? next : null);
+      if (isAdm) {
+        const { code: effectiveCode } = parseUrlFallback();
+        if (effectiveCode) {
+          fetchProjectByCode(effectiveCode).then((found) => {
+            if (mounted && found) setProject(found);
+          });
+        }
+      }
+    });
 
     loadTarget();
     return () => {
@@ -178,16 +215,27 @@ export default function ValidarPagoMovilPage() {
     setAuthError('PIN o clave de administrador incorrecta (usa tu clave Admin o PIN 2026).');
   };
 
-  // Datos consolidados (desde proyecto completo o respaldo del enlace)
+  // Datos consolidados (desde proyecto completo o respaldo seguro del enlace query/hash)
   const displayCode = project?.code || hashFallback?.code || projectCode || 'SIN-CÓDIGO';
   const displayClientName = project?.clientName || hashFallback?.cn || 'Autor / Cliente gmDEI';
   const displayClientPhone = project?.clientPhone || hashFallback?.cp || '';
   const displayClientEmail = project?.clientEmail || hashFallback?.ce || '';
   const displayBookTitle = project?.bookTitle || hashFallback?.bt || 'Obra Editorial';
   const displayCurrency: CurrencyCode = project?.currency || hashFallback?.cur || 'DOP';
-  const displayExpected50 = project?.deposit50 ?? hashFallback?.dep ?? 0;
+  const displayExpected50 =
+    (project && project.deposit50 > 0 ? project.deposit50 : 0) ||
+    (project && project.paymentAmountReported && project.paymentAmountReported > 0
+      ? project.paymentAmountReported
+      : 0) ||
+    (hashFallback && hashFallback.dep && hashFallback.dep > 0 ? hashFallback.dep : 0) ||
+    (hashFallback && hashFallback.rep && hashFallback.rep > 0 ? hashFallback.rep : 0) ||
+    0;
   const displayReported =
-    project?.paymentAmountReported ?? hashFallback?.rep ?? displayExpected50;
+    (project && project.paymentAmountReported && project.paymentAmountReported > 0
+      ? project.paymentAmountReported
+      : 0) ||
+    (hashFallback && hashFallback.rep && hashFallback.rep > 0 ? hashFallback.rep : 0) ||
+    displayExpected50;
   const displayProofUrl = project?.paymentProofUrl || hashFallback?.pu || '';
   const displayProofName = project?.paymentProofName || hashFallback?.pn || 'Comprobante bancario';
 

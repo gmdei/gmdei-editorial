@@ -478,10 +478,11 @@ export default function DynamicQuoter() {
     setReportedDepositAmount(breakdown.deposit50.toFixed(2));
   }, [breakdown.deposit50, selectedCurrency]);
 
-  const parsedReportedAmount = Number(reportedDepositAmount.replace(',', '.'));
+  const parsedReportedAmount = parseDiscountNumberInput(reportedDepositAmount);
   const isStrict50AmountValid =
     reportedDepositAmount.trim() !== '' &&
     Number.isFinite(parsedReportedAmount) &&
+    parsedReportedAmount > 0 &&
     Math.abs(parsedReportedAmount - breakdown.deposit50) < 0.01;
 
   // Helpers del canvas de firma
@@ -764,6 +765,13 @@ export default function DynamicQuoter() {
         signatureDataUrl: signatureStampedUrl,
       });
 
+      const confirmedDeposit50 =
+        project.deposit50 > 0
+          ? project.deposit50
+          : parsedReportedAmount > 0
+          ? parsedReportedAmount
+          : breakdown.deposit50;
+
       const reviewLink = buildAdminPaymentReviewUrl({
         projectCode: project.code,
         clientName: project.clientName,
@@ -771,8 +779,8 @@ export default function DynamicQuoter() {
         clientEmail: project.clientEmail,
         bookTitle: project.bookTitle,
         currency: project.currency,
-        deposit50: project.deposit50,
-        amountReported: parsedReportedAmount,
+        deposit50: confirmedDeposit50,
+        amountReported: parsedReportedAmount > 0 ? parsedReportedAmount : confirmedDeposit50,
         proofUrl: uploaded.url,
         proofName: uploaded.fileName,
       });
@@ -783,7 +791,7 @@ export default function DynamicQuoter() {
         `• Autor: ${project.clientName}`,
         `• Teléfono: ${project.clientPhone}`,
         `• Libro: "${project.bookTitle}"`,
-        `• Monto 50 % transferido: ${formatMoney(project.deposit50, project.currency)}`,
+        `• Monto 50 % transferido: ${formatMoney(confirmedDeposit50, project.currency)}`,
         `• Archivo: ${uploaded.fileName}`,
         ``,
         `🔎 *Ver imagen y APROBAR o NEGAR ingreso al banco:*`,
@@ -807,7 +815,7 @@ export default function DynamicQuoter() {
         email: project.clientEmail,
         password: clientPassword || 'GMDEI-2026!',
         code: project.code,
-        deposit50: project.deposit50,
+        deposit50: confirmedDeposit50,
         currency: project.currency,
         whatsappUrl: waUrl,
         whatsappPhoneDisplay: normalizedAdminPhone ? `+${normalizedAdminPhone}` : 'Sin número configurado',

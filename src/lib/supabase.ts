@@ -1059,98 +1059,111 @@ export async function saveOrUpdateProject(
   }
 
   if (supabase) {
-    try {
-      const { data: upsertedProj } = await supabase
-        .from('projects')
-        .upsert(
-          {
-            id: updated.id.startsWith('proj-') ? undefined : updated.id,
-            code: updated.code,
-            client_name: updated.clientName,
-            client_email: updated.clientEmail,
-            client_phone: updated.clientPhone,
-            book_title: updated.bookTitle,
-            book_size: updated.bookSize,
-            entry_condition: updated.entryCondition,
-            entry_level_badge: updated.entryLevelBadge,
-            detected_pages: updated.detectedPages,
-            detected_images: updated.detectedImages,
-            wants_image_editing: updated.wantsImageEditing,
-            images_to_add: updated.imagesToAdd,
-            detected_tables: updated.detectedTables,
-            table_specifications: updated.tableSpecifications,
-            include_ebook_fluid_layout: Boolean(updated.includeEbookFluidLayout),
-            detected_specs: updated.detectedSpecs,
-            client_specs: updated.clientSpecs,
-            specs_match: updated.specsMatch,
-            project_status: updated.projectStatus,
-            correction_channel: updated.correctionChannel,
-            currency: updated.currency,
-            exchange_rate: updated.exchangeRate,
-            discount_type: updated.discountType || 'none',
-            discount_value: updated.discountValue || 0,
-            discount_reason: updated.discountReason || '',
-            discount_amount_applied: updated.discountAmountApplied || 0,
-            total_cost: updated.totalCost,
-            deposit_50: updated.deposit50,
-            deposit_paid: updated.depositPaid,
-            balance_paid: updated.balancePaid,
-            payment_amount_reported: updated.paymentAmountReported ?? 0,
-            payment_proof_url: updated.paymentProofUrl ?? '',
-            payment_proof_name: updated.paymentProofName ?? '',
-            payment_submitted_at: updated.paymentSubmittedAt || null,
-            payment_validated: updated.paymentValidated,
-            payment_validated_at: updated.paymentValidatedAt || null,
-            payment_rejected_at: updated.paymentRejectedAt || null,
-            payment_rejection_reason: updated.paymentRejectionReason || '',
-            signature_data_url: updated.signatureDataUrl,
-            signed_at: updated.signedAt || null,
-            current_stage: updated.currentStage,
-            digitacion_jpg_chances_left: updated.digitacionJpgChancesLeft,
-            general_diagram_chances_left: updated.generalDiagramChancesLeft,
-            printed_samples_left: updated.printedSamplesLeft,
-            printed_samples_delivered: updated.printedSamplesDelivered,
-            stage4_file_url: updated.stage4FileUrl ?? '',
-            stage4_file_name: updated.stage4FileName ?? '',
-            stage4_corrections: updated.stage4Corrections,
-            stage5_approved_at: updated.stage5ApprovedAt || null,
-            cover_approved: updated.coverApproved,
-            cover_preview_url: updated.coverPreviewUrl,
-            flipbook_url: updated.flipbookUrl,
-            proof_pdf_url: updated.proofPdfUrl,
-            final_files_url: updated.finalFilesUrl,
-            isbn_code: updated.isbnCode,
-            stage10_uppercase_approval: updated.stage10UppercaseApproval,
-            stage10_approved_at: updated.stage10ApprovedAt || null,
-            final_logbook_generated_at: updated.finalLogbookGeneratedAt || null,
-            budgeted_hours: updated.budgetedHours,
-            worked_seconds: updated.workedSeconds,
-            work_sessions: updated.workSessions,
-            estimated_start_date: updated.estimatedStartDate || '',
-            estimated_delivery_date: updated.estimatedDeliveryDate || '',
-            stages_state: updated.stages,
-            extra_addendums: updated.addendums,
-            updated_at: updated.updatedAt,
-          },
-          { onConflict: 'code' }
-        )
-        .select('id')
-        .single();
+    const dbRowPayload = {
+      id: updated.id.startsWith('proj-') ? undefined : updated.id,
+      code: updated.code,
+      client_name: updated.clientName,
+      client_email: updated.clientEmail,
+      client_phone: updated.clientPhone,
+      book_title: updated.bookTitle,
+      book_size: updated.bookSize,
+      entry_condition: updated.entryCondition,
+      entry_level_badge: updated.entryLevelBadge,
+      detected_pages: updated.detectedPages,
+      detected_images: updated.detectedImages,
+      wants_image_editing: updated.wantsImageEditing,
+      images_to_add: updated.imagesToAdd,
+      detected_tables: updated.detectedTables,
+      table_specifications: updated.tableSpecifications,
+      include_ebook_fluid_layout: Boolean(updated.includeEbookFluidLayout),
+      detected_specs: updated.detectedSpecs,
+      client_specs: updated.clientSpecs,
+      specs_match: updated.specsMatch,
+      project_status: updated.projectStatus,
+      correction_channel: updated.correctionChannel,
+      currency: updated.currency,
+      exchange_rate: updated.exchangeRate,
+      discount_type: updated.discountType || 'none',
+      discount_value: updated.discountValue || 0,
+      discount_reason: updated.discountReason || '',
+      discount_amount_applied: updated.discountAmountApplied || 0,
+      total_cost: updated.totalCost,
+      deposit_50: updated.deposit50,
+      deposit_paid: updated.depositPaid,
+      balance_paid: updated.balancePaid,
+      payment_amount_reported: updated.paymentAmountReported ?? 0,
+      payment_proof_url: updated.paymentProofUrl ?? '',
+      payment_proof_name: updated.paymentProofName ?? '',
+      payment_submitted_at: updated.paymentSubmittedAt || null,
+      payment_validated: updated.paymentValidated,
+      payment_validated_at: updated.paymentValidatedAt || null,
+      payment_rejected_at: updated.paymentRejectedAt || null,
+      payment_rejection_reason: updated.paymentRejectionReason || '',
+      signature_data_url: updated.signatureDataUrl,
+      signed_at: updated.signedAt || null,
+      current_stage: updated.currentStage,
+      digitacion_jpg_chances_left: updated.digitacionJpgChancesLeft,
+      general_diagram_chances_left: updated.generalDiagramChancesLeft,
+      printed_samples_left: updated.printedSamplesLeft,
+      printed_samples_delivered: updated.printedSamplesDelivered,
+      stage4_file_url: updated.stage4FileUrl ?? '',
+      stage4_file_name: updated.stage4FileName ?? '',
+      stage4_corrections: updated.stage4Corrections,
+      stage5_approved_at: updated.stage5ApprovedAt || null,
+      cover_approved: updated.coverApproved,
+      cover_preview_url: updated.coverPreviewUrl,
+      flipbook_url: updated.flipbookUrl,
+      proof_pdf_url: updated.proofPdfUrl,
+      final_files_url: updated.finalFilesUrl,
+      isbn_code: updated.isbnCode,
+      stage10_uppercase_approval: updated.stage10UppercaseApproval,
+      stage10_approved_at: updated.stage10ApprovedAt || null,
+      final_logbook_generated_at: updated.finalLogbookGeneratedAt || null,
+      budgeted_hours: updated.budgetedHours,
+      worked_seconds: updated.workedSeconds,
+      work_sessions: updated.workSessions,
+      estimated_start_date: updated.estimatedStartDate || '',
+      estimated_delivery_date: updated.estimatedDeliveryDate || '',
+      stages_state: updated.stages,
+      extra_addendums: updated.addendums,
+      updated_at: updated.updatedAt,
+    };
 
-      if (upsertedProj?.id && newAuditEntries && newAuditEntries.length > 0) {
-        await supabase.from('stage_audit_logs').insert(
-          newAuditEntries.map((entry) => ({
-            project_id: upsertedProj.id,
-            stage_number: entry.stageNumber,
-            actor_role: entry.actorRole,
-            actor_name: entry.actorName,
-            event_type: entry.eventType,
-            notes: entry.notes,
-            evidence_url: entry.evidenceUrl || '',
-            metadata: entry.metadata || {},
-            created_at: entry.createdAt,
-          }))
-        );
+    try {
+      const { data: userRes } = await supabase.auth.getUser();
+      const isSignedIn = Boolean(userRes?.user);
+
+      if (!isSignedIn && !updated.paymentValidated) {
+        // Cliente anónimo emitiendo cotización o enviando comprobante 50 % -> usar RPC seguro
+        const { error: rpcErr } = await supabase.rpc('upsert_client_quote_or_payment', {
+          p_payload: dbRowPayload,
+        });
+        if (rpcErr) {
+          // Fallback a insert directo sin .select() si el RPC aún no fue ejecutado
+          await supabase.from('projects').insert(dbRowPayload);
+        }
+      } else {
+        const { data: upsertedProj } = await supabase
+          .from('projects')
+          .upsert(dbRowPayload, { onConflict: 'code' })
+          .select('id')
+          .single();
+
+        if (upsertedProj?.id && newAuditEntries && newAuditEntries.length > 0) {
+          await supabase.from('stage_audit_logs').insert(
+            newAuditEntries.map((entry) => ({
+              project_id: upsertedProj.id,
+              stage_number: entry.stageNumber,
+              actor_role: entry.actorRole,
+              actor_name: entry.actorName,
+              event_type: entry.eventType,
+              notes: entry.notes,
+              evidence_url: entry.evidenceUrl || '',
+              metadata: entry.metadata || {},
+              created_at: entry.createdAt,
+            }))
+          );
+        }
       }
     } catch {
       // Respaldo en localStorage ya completado
@@ -1992,7 +2005,8 @@ export async function saveEmittedQuoteProject(params: {
 
 /**
  * Construye el enlace absoluto a la pantalla móvil de validación de transferencia
- * (/admin/validar-pago/?codigo=XXX#PAYLOAD) para enviarlo directo al WhatsApp del administrador.
+ * (/admin/validar-pago/?codigo=XXX&monto=...&moneda=...) usando parámetros query
+ * seguros (que WhatsApp nunca recorta) + respaldo URL-safe en hash.
  */
 export function buildAdminPaymentReviewUrl(params: {
   projectCode: string;
@@ -2013,8 +2027,27 @@ export function buildAdminPaymentReviewUrl(params: {
   const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
   const cleanBase = `${origin}${basePath}/admin/validar-pago/`;
 
-  // Solo embebemos URL de imagen si es un enlace HTTP(S) corto (ej. Supabase Storage),
-  // manteniendo el enlace de WhatsApp compacto y 100% clicable.
+  const effectiveDeposit50 =
+    params.deposit50 > 0
+      ? Number(params.deposit50.toFixed(2))
+      : params.amountReported > 0
+      ? Number(params.amountReported.toFixed(2))
+      : 0;
+  const effectiveReported =
+    params.amountReported > 0
+      ? Number(params.amountReported.toFixed(2))
+      : effectiveDeposit50;
+
+  const qs = new URLSearchParams();
+  qs.set('codigo', params.projectCode);
+  qs.set('monto', effectiveDeposit50.toFixed(2));
+  qs.set('reportado', effectiveReported.toFixed(2));
+  qs.set('moneda', params.currency);
+  if (params.clientName) qs.set('autor', params.clientName.slice(0, 60));
+  if (params.bookTitle) qs.set('libro', params.bookTitle.slice(0, 80));
+  if (params.clientPhone) qs.set('tel', params.clientPhone.slice(0, 24));
+  if (params.proofUrl.startsWith('http')) qs.set('proof', params.proofUrl);
+
   const compactMeta = {
     code: params.projectCode,
     cn: params.clientName,
@@ -2022,8 +2055,8 @@ export function buildAdminPaymentReviewUrl(params: {
     ce: params.clientEmail,
     bt: params.bookTitle,
     cur: params.currency,
-    dep: params.deposit50,
-    rep: params.amountReported,
+    dep: effectiveDeposit50,
+    rep: effectiveReported,
     pn: params.proofName,
     pu: params.proofUrl.startsWith('http') ? params.proofUrl : '',
   };
@@ -2031,13 +2064,17 @@ export function buildAdminPaymentReviewUrl(params: {
   let hashPart = '';
   try {
     if (typeof window !== 'undefined') {
-      hashPart = `#${btoa(encodeURIComponent(JSON.stringify(compactMeta)))}`;
+      const b64 = btoa(encodeURIComponent(JSON.stringify(compactMeta)))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '');
+      hashPart = `#${b64}`;
     }
   } catch {
     hashPart = '';
   }
 
-  return `${cleanBase}?codigo=${encodeURIComponent(params.projectCode)}${hashPart}`;
+  return `${cleanBase}?${qs.toString()}${hashPart}`;
 }
 
 function mapSupabaseRowToProject(data: Record<string, unknown>): EditorialProject {

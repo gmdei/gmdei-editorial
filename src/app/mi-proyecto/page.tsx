@@ -41,6 +41,7 @@ import {
   calculateEstimatedDeliveryDR,
   parseDateKey,
 } from '@/lib/dr-calendar';
+import { parseDiscountNumberInput } from '@/lib/discount-codes';
 import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import { withBasePath } from '@/lib/audiobooks-config';
 import {
@@ -355,8 +356,8 @@ export default function MiProyectoPage() {
   const handleSubmitStage3ProofFromPortal = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusBanner('');
-    const parsedAmt = Number(portalDepositAmount.replace(',', '.'));
-    if (!Number.isFinite(parsedAmt) || Math.abs(parsedAmt - project.deposit50) >= 0.01) {
+    const parsedAmt = parseDiscountNumberInput(portalDepositAmount);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0 || Math.abs(parsedAmt - project.deposit50) >= 0.01) {
       setStatusBanner(
         `El monto debe coincidir exactamente con el 50 % requerido: ${formatMoney(
           project.deposit50,
@@ -413,6 +414,7 @@ export default function MiProyectoPage() {
       );
       setProject(saved);
 
+      const confirmed50 = saved.deposit50 > 0 ? saved.deposit50 : parsedAmt;
       const reviewLink = buildAdminPaymentReviewUrl({
         projectCode: saved.code,
         clientName: saved.clientName,
@@ -420,7 +422,7 @@ export default function MiProyectoPage() {
         clientEmail: saved.clientEmail,
         bookTitle: saved.bookTitle,
         currency: saved.currency,
-        deposit50: saved.deposit50,
+        deposit50: confirmed50,
         amountReported: parsedAmt,
         proofUrl: uploaded.url,
         proofName: uploaded.fileName,
@@ -431,7 +433,7 @@ export default function MiProyectoPage() {
         `• Código: ${saved.code}`,
         `• Autor: ${saved.clientName} (${saved.clientPhone})`,
         `• Libro: "${saved.bookTitle}"`,
-        `• Monto 50 % transferido: ${formatMoney(saved.deposit50, saved.currency)}`,
+        `• Monto 50 % transferido: ${formatMoney(confirmed50, saved.currency)}`,
         `• Archivo: ${uploaded.fileName}`,
         ``,
         `🔎 *Ver imagen y APROBAR o NEGAR ingreso al banco:*`,
