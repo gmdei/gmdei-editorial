@@ -534,3 +534,26 @@ as $$
 $$;
 
 grant execute on function public.get_public_calendar_slots() to anon, authenticated;
+
+-- =====================================================================================
+-- PERMISOS EXPLÍCITOS DE DATA API (MÍNIMO PRIVILEGIO + RLS ACTIVO EN TODAS LAS TABLAS)
+-- =====================================================================================
+grant usage on schema public to anon, authenticated;
+
+-- Tarifario y códigos de descuento: lectura pública (filtrada por RLS), edición solo autenticados Admin
+grant select on public.pricing_settings to anon, authenticated;
+grant insert, update, delete on public.pricing_settings to authenticated;
+
+grant select on public.discount_codes to anon, authenticated;
+grant insert, update, delete on public.discount_codes to authenticated;
+
+-- Proyectos: visitantes anónimos solo pueden insertar cotizaciones nuevas (restringido por RLS);
+-- lectura/edición/borrado solo usuarios autenticados (dueño o Admin según RLS)
+grant insert on public.projects to anon, authenticated;
+grant select, update, delete on public.projects to authenticated;
+
+-- Perfiles, metas privadas y bitácoras: exclusivamente usuarios autenticados (protegidos por RLS)
+grant select, update on public.profiles to authenticated;
+grant select, insert, update, delete on public.admin_private_settings to authenticated;
+grant select, insert on public.correction_logs to authenticated;
+grant select, insert on public.stage_audit_logs to authenticated;
