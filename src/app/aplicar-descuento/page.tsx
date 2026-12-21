@@ -59,8 +59,13 @@ export default function AplicarDescuentoCotizacionPage() {
         setQuoteCodeInput(qCode);
         setIsSearchingQuote(true);
         try {
-          const found = await lookupEmittedQuoteForDiscount(qCode);
-          if (found) {
+          const lookup = await lookupEmittedQuoteForDiscount(qCode);
+          if (lookup.alreadyPaid) {
+            setQuoteError(
+              `La cotización ${lookup.paidCode || qCode} ("${lookup.paidBookTitle || ''}") ya tiene el 50 % validado como proyecto activo. Cualquier ajuste adicional lo aplica el administrador en /admin.`
+            );
+          } else if (lookup.quote) {
+            const found = lookup.quote;
             setQuote(found);
             if (dCode) {
               setPromoCodeInput(dCode);
@@ -77,7 +82,7 @@ export default function AplicarDescuentoCotizacionPage() {
             }
           } else {
             setQuoteError(
-              `No se encontró una cotización pendiente con el código "${qCode}". Verifica que esté bien escrito y que aún no tenga el 50 % validado.`
+              `No se encontró una cotización pendiente con el código "${qCode}". Verifica que hayas pulsado "Generar Cotización PDF" y escribe el código completo (ej. GMDEI-2026-4821) o los últimos 4 dígitos.`
             );
           }
         } finally {
@@ -104,16 +109,23 @@ export default function AplicarDescuentoCotizacionPage() {
 
     setIsSearchingQuote(true);
     try {
-      const found = await lookupEmittedQuoteForDiscount(clean);
-      if (!found) {
+      const lookup = await lookupEmittedQuoteForDiscount(clean);
+      if (lookup.alreadyPaid) {
         setQuote(null);
         setQuoteError(
-          `No encontramos una cotización pendiente con el código "${clean}". Revisa tu PDF de cotización o consulta con gmDEI.`
+          `La cotización ${lookup.paidCode || clean} ("${lookup.paidBookTitle || ''}") ya tiene el 50 % validado y está en producción activa. Cualquier descuento posterior se aplica desde /admin.`
         );
         return;
       }
-      setQuote(found);
-      setQuoteCodeInput(found.code);
+      if (!lookup.quote) {
+        setQuote(null);
+        setQuoteError(
+          `No encontramos una cotización pendiente con el código "${clean}". Asegúrate de haber pulsado "Generar Cotización PDF" al emitirla (puedes escribir el código completo ej. GMDEI-2026-4821 o solo los últimos 4 dígitos).`
+        );
+        return;
+      }
+      setQuote(lookup.quote);
+      setQuoteCodeInput(lookup.quote.code);
     } finally {
       setIsSearchingQuote(false);
     }

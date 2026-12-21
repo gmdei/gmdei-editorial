@@ -571,17 +571,31 @@ set search_path = public
 stable
 as $$
 declare
+  v_clean text := regexp_replace(upper(trim(coalesce(p_code, ''))), '[^A-Z0-9]', '', 'g');
   rec public.projects%rowtype;
 begin
+  if length(v_clean) < 4 then
+    return null;
+  end if;
+
   select * into rec
   from public.projects
-  where upper(trim(code)) = upper(trim(coalesce(p_code, '')))
-    and payment_validated = false
-    and project_status in ('quoted', 'pending_human_review', 'pending_payment_validation')
+  where regexp_replace(upper(trim(code)), '[^A-Z0-9]', '', 'g') = v_clean
+     or (length(v_clean) = 4 and right(regexp_replace(upper(trim(code)), '[^A-Z0-9]', '', 'g'), 4) = v_clean)
+  order by updated_at desc
   limit 1;
 
   if not found then
     return null;
+  end if;
+
+  if rec.payment_validated = true or rec.project_status in ('active', 'completed') then
+    return jsonb_build_object(
+      'already_paid', true,
+      'code', rec.code,
+      'book_title', rec.book_title,
+      'project_status', rec.project_status
+    );
   end if;
 
   return jsonb_build_object(

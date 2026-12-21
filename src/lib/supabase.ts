@@ -1139,17 +1139,21 @@ export async function saveOrUpdateProject(
           p_payload: dbRowPayload,
         });
         if (rpcErr) {
-          // Fallback a insert directo sin .select() si el RPC aún no fue ejecutado
           await supabase.from('projects').insert(dbRowPayload);
         }
       } else {
-        const { data: upsertedProj } = await supabase
+        const { data: upsertedProj, error: upsertErr } = await supabase
           .from('projects')
           .upsert(dbRowPayload, { onConflict: 'code' })
           .select('id')
           .single();
 
-        if (upsertedProj?.id && newAuditEntries && newAuditEntries.length > 0) {
+        if (upsertErr && !updated.paymentValidated) {
+          // Si un cliente autenticado con otro correo cotiza una obra nueva, usar el RPC seguro
+          await supabase.rpc('upsert_client_quote_or_payment', {
+            p_payload: dbRowPayload,
+          });
+        } else if (upsertedProj?.id && newAuditEntries && newAuditEntries.length > 0) {
           await supabase.from('stage_audit_logs').insert(
             newAuditEntries.map((entry) => ({
               project_id: upsertedProj.id,
@@ -2189,17 +2193,27 @@ export async function fetchAllProjects(): Promise<EditorialProject[]> {
  */
 export async function lookupEmittedQuoteForDiscount(
   quoteCode: string
-): Promise<EditorialProject | null> {
-  const clean = quoteCode.trim().toUpperCase();
-  if (!clean) return null;
+): Promise<{ quote: EditorialProject | null; alreadyPaid?: boolean; paidCode?: string; paidBookTitle?: string }> {
+  const cleanRaw = quoteCode.trim().toUpperCase();
+  const cleanAlphaNum = cleanRaw.replace(/[^A-Z0-9]/g, '');
+  if (cleanAlphaNum.length < 4) return { quote: null };
 
   if (isSupabaseConfigured && supabase) {
     try {
       const { data, error } = await supabase.rpc('lookup_quote_for_discount', {
-        p_code: clean,
+        p_code: cleanRaw,
       });
       if (!error && data && typeof data === 'object') {
-        return mapSupabaseRowToProject(data as Record<string, unknown>);
+        const obj = data as Record<string, unknown>;
+        if (obj.already_paid === true) {
+          return {
+            quote: null,
+            alreadyPaid: true,
+            paidCode: String(obj.code || cleanRaw),
+            paidBookTitle: String(obj.book_title || ''),
+          };
+        }
+        return { quote: mapSupabaseRowToProject(obj) };
       }
     } catch {
       // Fallback a búsqueda local
@@ -2207,15 +2221,20 @@ export async function lookupEmittedQuoteForDiscount(
   }
 
   const localList = getLocalProjects();
-  const match = localList.find(
-    (p) =>
-      p.code.trim().toUpperCase() === clean &&
-      !p.paymentValidated &&
-      (p.projectStatus === 'quoted' ||
-        p.projectStatus === 'pending_human_review' ||
-        p.projectStatus === 'pending_payment_validation')
-  );
-  return match || null;
+  const match = localList.find((p) => {
+    const pNorm = p.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    return pNorm === cleanAlphaNum || (cleanAlphaNum.length === 4 && pNorm.endsWith(cleanAlphaNum));
+  });
+  if (!match) return { quote: null };
+  if (match.paymentValidated || match.projectStatus === 'active' || match.projectStatus === 'completed') {
+    return {
+      quote: null,
+      alreadyPaid: true,
+      paidCode: match.code,
+      paidBookTitle: match.bookTitle,
+    };
+  }
+  return { quote: match };
 }
 
 /**
