@@ -60,35 +60,74 @@ export default function AdminGoalClockGauge({
       return Number((inUsd * goalRate).toFixed(2));
     };
 
-    let confirmedTotal = 0;
-    let confirmedCount = 0;
-    let quotedTotal = 0;
-    let quotedCount = 0;
+    let paidTotal = 0; // Dinero ya ingresado al banco (50 % validado o 100 % finalizado)
+    let unpaidActiveTotal = 0; // Saldo faltante por pagar de proyectos activos
+    let activeCount = 0;
+    let pendingQuotesTotal = 0; // Cotizaciones pendientes (aún sin 50 % validado)
+    let pendingQuotesCount = 0;
+    let discountsTotal = 0; // Total rebajado por cupones / descuentos (impacto en la meta)
+    let discountedProjectsCount = 0;
     let totalWorkedSecondsAll = 0;
     let totalBudgetedHoursAll = 0;
 
     for (const p of projects) {
-      const converted = toGoalCurrency(p.totalCost || 0, p.currency || 'USD', p.exchangeRate);
+      const convertedTotal = toGoalCurrency(p.totalCost || 0, p.currency || 'USD', p.exchangeRate);
+      const convertedDeposit50 = toGoalCurrency(
+        p.deposit50 || (p.totalCost || 0) * 0.5,
+        p.currency || 'USD',
+        p.exchangeRate
+      );
+      const convertedDiscount = toGoalCurrency(
+        p.discountAmountApplied || 0,
+        p.currency || 'USD',
+        p.exchangeRate
+      );
+
       totalWorkedSecondsAll += p.workedSeconds || 0;
       totalBudgetedHoursAll += p.budgetedHours || 0;
 
-      if (p.projectStatus === 'active' || p.projectStatus === 'completed') {
-        confirmedTotal += converted;
-        confirmedCount += 1;
+      if (convertedDiscount > 0) {
+        // Solo contar en el reloj los descuentos de proyectos activos, o también de cotizaciones si están incluidas
+        const isConfirmedProj =
+          p.paymentValidated || p.projectStatus === 'active' || p.projectStatus === 'completed';
+        if (isConfirmedProj || includeQuotesInNeedle) {
+          discountsTotal += convertedDiscount;
+          discountedProjectsCount += 1;
+        }
+      }
+
+      if (p.paymentValidated || p.projectStatus === 'active' || p.projectStatus === 'completed') {
+        activeCount += 1;
+        const paidForProject =
+          p.balancePaid || p.projectStatus === 'completed'
+            ? convertedTotal
+            : Math.min(convertedTotal, convertedDeposit50);
+        const unpaidForProject = Math.max(0, Number((convertedTotal - paidForProject).toFixed(2)));
+        paidTotal += paidForProject;
+        unpaidActiveTotal += unpaidForProject;
       } else {
         // quoted, pending_human_review, pending_payment_validation
-        quotedTotal += converted;
-        quotedCount += 1;
+        pendingQuotesTotal += convertedTotal;
+        pendingQuotesCount += 1;
       }
     }
 
-    const combinedTotal = Number((confirmedTotal + quotedTotal).toFixed(2));
+    const confirmedTotal = Number((paidTotal + unpaidActiveTotal).toFixed(2));
+    const combinedTotal = Number((confirmedTotal + pendingQuotesTotal).toFixed(2));
     const activeGaugeAmount = includeQuotesInNeedle ? combinedTotal : confirmedTotal;
     const goalTarget = Math.max(1, draft.goalAmount || 1);
 
-    const confirmedPct = Math.min(100, (confirmedTotal / goalTarget) * 100);
-    const combinedPct = Math.min(100, (combinedTotal / goalTarget) * 100);
+    // Fracciones acumuladas (0..1) para los 4 segmentos de color del reloj
+    const paidFrac = Math.min(1, Math.max(0, paidTotal / goalTarget));
+    const unpaidFrac = Math.min(1 - paidFrac, Math.max(0, unpaidActiveTotal / goalTarget));
+    const quotesFrac = includeQuotesInNeedle
+      ? Math.min(1 - paidFrac - unpaidFrac, Math.max(0, pendingQuotesTotal / goalTarget))
+      : 0;
+    const netFilledFrac = Math.min(1, paidFrac + unpaidFrac + quotesFrac);
+    const discountFrac = Math.min(1 - netFilledFrac, Math.max(0, discountsTotal / goalTarget));
+
     const activeRawPct = (activeGaugeAmount / goalTarget) * 100;
+    const grossWithoutDiscountsPct = ((activeGaugeAmount + discountsTotal) / goalTarget) * 100;
     const clampedNeedlePct = Math.min(100, Math.max(0, activeRawPct));
 
     const missingAmount = Math.max(0, Number((goalTarget - activeGaugeAmount).toFixed(2)));
@@ -97,25 +136,36 @@ export default function AdminGoalClockGauge({
     const hourlyRate = Math.max(1, draft.internalHourlyRate || 1);
     const hoursNeededForRemaining =
       missingAmount > 0 ? Number((missingAmount / hourlyRate).toFixed(1)) : 0;
+    const hoursLostToDiscounts =
+      discountsTotal > 0 ? Number((discountsTotal / hourlyRate).toFixed(1)) : 0;
     const totalHoursForGoal = Number((goalTarget / hourlyRate).toFixed(1));
     const workedHoursTotal = Number((totalWorkedSecondsAll / 3600).toFixed(2));
     const workedValueAtInternalRate = Number((workedHoursTotal * hourlyRate).toFixed(2));
 
     return {
-      confirmedTotal: Number(confirmedTotal.toFixed(2)),
-      confirmedCount,
-      quotedTotal: Number(quotedTotal.toFixed(2)),
-      quotedCount,
+      paidTotal: Number(paidTotal.toFixed(2)),
+      unpaidActiveTotal: Number(unpaidActiveTotal.toFixed(2)),
+      confirmedTotal,
+      confirmedCount: activeCount,
+      quotedTotal: Number(pendingQuotesTotal.toFixed(2)),
+      quotedCount: pendingQuotesCount,
+      discountsTotal: Number(discountsTotal.toFixed(2)),
+      discountedProjectsCount,
       combinedTotal,
       activeGaugeAmount,
       goalTarget,
-      confirmedPct,
-      combinedPct,
+      paidFrac,
+      unpaidFrac,
+      quotesFrac,
+      netFilledFrac,
+      discountFrac,
       activeRawPct,
+      grossWithoutDiscountsPct,
       clampedNeedlePct,
       missingAmount,
       exceededAmount,
       hoursNeededForRemaining,
+      hoursLostToDiscounts,
       totalHoursForGoal,
       workedHoursTotal,
       workedValueAtInternalRate,
@@ -133,8 +183,8 @@ export default function AdminGoalClockGauge({
   // Geometría del reloj semicircular (180°: de -90° izquierda a +90° derecha)
   const radius = 104;
   const circumferenceHalf = Math.PI * radius; // ~326.73
-  const confirmedDash = (metrics.confirmedPct / 100) * circumferenceHalf;
-  const combinedDash = (metrics.combinedPct / 100) * circumferenceHalf;
+  const segStart = (frac: number) => -(frac * circumferenceHalf);
+  const segLen = (frac: number) => Math.max(0, frac * circumferenceHalf);
   const needleAngleDeg = -90 + (metrics.clampedNeedlePct / 100) * 180;
 
   return (
@@ -183,37 +233,67 @@ export default function AdminGoalClockGauge({
               aria-label={`Nivel de meta alcanzado: ${Math.round(metrics.activeRawPct)} por ciento`}
               className="w-full overflow-visible"
             >
-              {/* Fondo del arco (0% a 100%) */}
+              {/* Fondo del arco (0% a 100% — meta restante por cubrir) */}
               <path
                 d="M 26 132 A 104 104 0 0 1 234 132"
                 fill="none"
                 stroke="#E2E8F0"
-                strokeWidth="20"
-                strokeLinecap="round"
+                strokeWidth="22"
+                strokeLinecap="butt"
               />
 
-              {/* Arco de cotizaciones + confirmados (naranja suave / proyección) */}
-              {includeQuotesInNeedle && (
+              {/* Segmento 1 (VERDE): Dinero pagado ya ingresado al banco */}
+              {metrics.paidFrac > 0 && (
+                <path
+                  d="M 26 132 A 104 104 0 0 1 234 132"
+                  fill="none"
+                  stroke="#16A34A"
+                  strokeWidth="22"
+                  strokeLinecap="butt"
+                  strokeDasharray={`${segLen(metrics.paidFrac)} ${circumferenceHalf * 2}`}
+                  strokeDashoffset={segStart(0)}
+                />
+              )}
+
+              {/* Segmento 2 (AZUL): Faltante por pagar de proyectos activos (saldo 50 %) */}
+              {metrics.unpaidFrac > 0 && (
+                <path
+                  d="M 26 132 A 104 104 0 0 1 234 132"
+                  fill="none"
+                  stroke="#0284C7"
+                  strokeWidth="22"
+                  strokeLinecap="butt"
+                  strokeDasharray={`${segLen(metrics.unpaidFrac)} ${circumferenceHalf * 2}`}
+                  strokeDashoffset={segStart(metrics.paidFrac)}
+                />
+              )}
+
+              {/* Segmento 3 (ÁMBAR): Cotizaciones pendientes por cerrar */}
+              {includeQuotesInNeedle && metrics.quotesFrac > 0 && (
                 <path
                   d="M 26 132 A 104 104 0 0 1 234 132"
                   fill="none"
                   stroke="#F59E0B"
-                  strokeOpacity="0.45"
-                  strokeWidth="20"
-                  strokeLinecap="round"
-                  strokeDasharray={`${combinedDash} ${circumferenceHalf}`}
+                  strokeWidth="22"
+                  strokeLinecap="butt"
+                  strokeDasharray={`${segLen(metrics.quotesFrac)} ${circumferenceHalf * 2}`}
+                  strokeDashoffset={segStart(metrics.paidFrac + metrics.unpaidFrac)}
                 />
               )}
 
-              {/* Arco de proyectos confirmados (azul / verde) */}
-              <path
-                d="M 26 132 A 104 104 0 0 1 234 132"
-                fill="none"
-                stroke={metrics.activeRawPct >= 100 ? '#28765A' : '#07517A'}
-                strokeWidth="20"
-                strokeLinecap="round"
-                strokeDasharray={`${confirmedDash} ${circumferenceHalf}`}
-              />
+              {/* Segmento 4 (MAGENT/ROSA FUERTE): Impacto de cupones / descuentos aplicados */}
+              {metrics.discountFrac > 0 && (
+                <path
+                  d="M 26 132 A 104 104 0 0 1 234 132"
+                  fill="none"
+                  stroke="#DB2777"
+                  strokeOpacity="0.85"
+                  strokeWidth="22"
+                  strokeLinecap="butt"
+                  strokeDasharray={`${segLen(metrics.discountFrac)} ${circumferenceHalf * 2}`}
+                  strokeDashoffset={segStart(metrics.netFilledFrac)}
+                />
+              )}
 
               {/* Marcas del reloj (0%, 25%, 50%, 75%, 100%) */}
               {[0, 25, 50, 75, 100].map((pct) => {
@@ -310,19 +390,58 @@ export default function AdminGoalClockGauge({
             )}
           </div>
 
-          {/* Leyenda de arcos */}
-          <div className="mt-3 flex flex-wrap justify-center gap-4 text-[11px] font-semibold text-[#526C7A]">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-[#07517A]" />
-              Proyectos confirmados ({metrics.confirmedCount}):{' '}
-              <strong>{formatMoney(metrics.confirmedTotal, draft.goalCurrency)}</strong>
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
-              Cotizaciones por cerrar ({metrics.quotedCount}):{' '}
-              <strong>{formatMoney(metrics.quotedTotal, draft.goalCurrency)}</strong>
-            </span>
+          {/* Desglose por colores del reloj (Pagado / Faltante por pagar / Cotizaciones pendientes / Cupones) */}
+          <div className="mt-4 grid w-full grid-cols-2 gap-2 text-[11px]">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-2.5">
+              <span className="flex items-center gap-1.5 font-bold text-emerald-900">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#16A34A]" />
+                Dinero pagado
+              </span>
+              <span className="mt-0.5 block font-mono text-sm font-extrabold text-emerald-800">
+                {formatMoney(metrics.paidTotal, draft.goalCurrency)}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-2.5">
+              <span className="flex items-center gap-1.5 font-bold text-sky-900">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#0284C7]" />
+                Faltante por pagar
+              </span>
+              <span className="mt-0.5 block font-mono text-sm font-extrabold text-sky-800">
+                {formatMoney(metrics.unpaidActiveTotal, draft.goalCurrency)}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
+              <span className="flex items-center gap-1.5 font-bold text-amber-900">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#F59E0B]" />
+                Cotiz. pendientes ({metrics.quotedCount})
+              </span>
+              <span className="mt-0.5 block font-mono text-sm font-extrabold text-amber-800">
+                {formatMoney(metrics.quotedTotal, draft.goalCurrency)}
+              </span>
+            </div>
+
+            <div className="rounded-xl border border-pink-200 bg-pink-50/70 p-2.5">
+              <span className="flex items-center gap-1.5 font-bold text-pink-900">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#DB2777]" />
+                Cupones / desc. ({metrics.discountedProjectsCount})
+              </span>
+              <span className="mt-0.5 block font-mono text-sm font-extrabold text-pink-800">
+                - {formatMoney(metrics.discountsTotal, draft.goalCurrency)}
+              </span>
+            </div>
           </div>
+
+          {metrics.discountsTotal > 0 && (
+            <p className="mt-2.5 w-full rounded-xl border border-pink-200 bg-pink-50 px-3 py-2 text-center text-[11px] font-semibold text-pink-900">
+              Impacto de cupones: sin descuentos estarías en{' '}
+              <strong>{Math.round(metrics.grossWithoutDiscountsPct)} %</strong>; con descuentos
+              estás en <strong>{Math.round(metrics.activeRawPct)} %</strong> (~
+              <strong>{metrics.hoursLostToDiscounts}h</strong> adicionales para compensar los
+              cupones).
+            </p>
+          )}
         </div>
 
         {/* COLUMNA DERECHA (6 cols): CONFIGURACIÓN PRIVADA + MÉTRICAS POR HORA */}
