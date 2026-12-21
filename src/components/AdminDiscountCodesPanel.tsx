@@ -12,6 +12,7 @@ import {
   createDiscountCode,
   deleteDiscountCode,
   fetchDiscountCodes,
+  parseDiscountNumberInput,
   toggleDiscountCodeActive,
 } from '@/lib/discount-codes';
 import { withBasePath } from '@/lib/audiobooks-config';
@@ -42,9 +43,9 @@ export default function AdminDiscountCodesPanel({
   defaultCurrency,
 }: AdminDiscountCodesPanelProps) {
   const [codes, setCodes] = useState<DiscountCodeRecord[]>([]);
-  const [discountType, setDiscountType] = useState<PromoDiscountType>('percent');
-  const [discountValue, setDiscountValue] = useState<string>('10');
-  const [currency, setCurrency] = useState<CurrencyCode>(defaultCurrency || 'DOP');
+  const [discountType, setDiscountType] = useState<PromoDiscountType>('amount');
+  const [discountValue, setDiscountValue] = useState<string>('');
+  const [currency, setCurrency] = useState<CurrencyCode>('DOP');
   const [clientName, setClientName] = useState<string>('');
   const [clientPhone, setClientPhone] = useState<string>('');
   const [reason, setReason] = useState<string>('');
@@ -61,20 +62,28 @@ export default function AdminDiscountCodesPanel({
     fetchDiscountCodes().then(setCodes);
   }, []);
 
-  useEffect(() => {
-    setCurrency(defaultCurrency || 'DOP');
-  }, [defaultCurrency]);
+  const parsedPreviewValue = parseDiscountNumberInput(discountValue);
+
+  const handleSwitchDiscountType = (nextType: PromoDiscountType) => {
+    setDiscountType(nextType);
+    setFormError('');
+    if (nextType === 'percent' && parsedPreviewValue > 100) {
+      setDiscountValue('10');
+    }
+  };
 
   const handleGenerateCode = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
-    const numVal = Number(discountValue.replace(',', '.'));
+    const numVal = parseDiscountNumberInput(discountValue);
     if (!Number.isFinite(numVal) || numVal <= 0) {
       setFormError('Ingresa un valor de descuento válido mayor que 0.');
       return;
     }
     if (discountType === 'percent' && numVal > 100) {
-      setFormError('El porcentaje de descuento no puede superar el 100 %.');
+      setFormError(
+        'El porcentaje de descuento no puede superar el 100 %. Si deseas rebajar dinero fijo, selecciona "Monto fijo".'
+      );
       return;
     }
 
@@ -178,27 +187,27 @@ export default function AdminDiscountCodesPanel({
             <div className="mt-1.5 grid grid-cols-2 gap-1.5">
               <button
                 type="button"
-                onClick={() => setDiscountType('percent')}
+                onClick={() => handleSwitchDiscountType('amount')}
+                aria-pressed={discountType === 'amount'}
+                className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold transition ${
+                  discountType === 'amount'
+                    ? 'bg-[#1E634B] text-white shadow-xs'
+                    : 'border border-[#DCE4E4] bg-white text-[#526C7A]'
+                }`}
+              >
+                Monto fijo ($)
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchDiscountType('percent')}
                 aria-pressed={discountType === 'percent'}
                 className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold transition ${
                   discountType === 'percent'
-                    ? 'bg-[#07517A] text-white'
+                    ? 'bg-[#07517A] text-white shadow-xs'
                     : 'border border-[#DCE4E4] bg-white text-[#526C7A]'
                 }`}
               >
                 Porcentaje (%)
-              </button>
-              <button
-                type="button"
-                onClick={() => setDiscountType('amount')}
-                aria-pressed={discountType === 'amount'}
-                className={`min-h-[44px] rounded-xl px-3 py-2 text-xs font-bold transition ${
-                  discountType === 'amount'
-                    ? 'bg-[#07517A] text-white'
-                    : 'border border-[#DCE4E4] bg-white text-[#526C7A]'
-                }`}
-              >
-                Monto fijo
               </button>
             </div>
           </div>
@@ -209,7 +218,9 @@ export default function AdminDiscountCodesPanel({
               htmlFor="adminGenDiscountVal"
               className="block text-[11px] font-bold uppercase text-[#07517A]"
             >
-              {discountType === 'percent' ? 'Porcentaje (%)' : 'Monto y moneda'}
+              {discountType === 'percent'
+                ? 'Porcentaje a descontar (%)'
+                : `Monto fijo a descontar (${currency})`}
             </label>
             <div className="mt-1.5 flex gap-2">
               {discountType === 'amount' && (
@@ -217,28 +228,37 @@ export default function AdminDiscountCodesPanel({
                   aria-label="Moneda del descuento"
                   value={currency}
                   onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                  className="min-h-[44px] rounded-xl border border-[#767676] bg-white px-2.5 py-2 text-xs font-bold text-[#07517A]"
+                  className="min-h-[44px] rounded-xl border-2 border-[#1E634B]/40 bg-white px-2.5 py-2 text-xs font-extrabold text-[#1E634B]"
                 >
                   {SUPPORTED_CURRENCIES.map((c) => (
                     <option key={c.code} value={c.code}>
-                      {c.code}
+                      {c.code} ({c.symbol})
                     </option>
                   ))}
                 </select>
               )}
               <input
                 id="adminGenDiscountVal"
-                type="number"
+                type="text"
+                inputMode="decimal"
                 required
-                min="0.5"
-                max={discountType === 'percent' ? 100 : undefined}
-                step={discountType === 'percent' ? '0.5' : '1'}
                 value={discountValue}
-                onChange={(e) => setDiscountValue(e.target.value)}
-                placeholder={discountType === 'percent' ? 'Ej. 15' : 'Ej. 3000'}
+                onChange={(e) => {
+                  setDiscountValue(e.target.value);
+                  if (formError) setFormError('');
+                }}
+                placeholder={discountType === 'percent' ? 'Ej. 15' : `Ej. 2500 (${currency})`}
                 className="min-h-[44px] w-full rounded-xl border border-[#767676] bg-white px-3 py-2 font-mono text-sm font-bold text-[#1E634B]"
               />
             </div>
+            {parsedPreviewValue > 0 && (
+              <span className="mt-1 block text-[11px] font-bold text-[#1E634B]">
+                Vista previa: restará{' '}
+                {discountType === 'percent'
+                  ? `${Math.min(100, parsedPreviewValue)} % (porcentaje)`
+                  : `${formatMoney(parsedPreviewValue, currency)} (monto fijo en ${currency})`}
+              </span>
+            )}
           </div>
 
           {/* Cliente opcional */}

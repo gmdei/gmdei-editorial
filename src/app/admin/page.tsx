@@ -52,7 +52,7 @@ import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import AdminGoalClockGauge from '@/components/AdminGoalClockGauge';
 import AdminPendingQuotesPanel from '@/components/AdminPendingQuotesPanel';
 import AdminDiscountCodesPanel from '@/components/AdminDiscountCodesPanel';
-import { createDiscountCode } from '@/lib/discount-codes';
+import { createDiscountCode, parseDiscountNumberInput } from '@/lib/discount-codes';
 import {
   generateContractPdfBytes,
   generateProjectLogbookPdfBytes,
@@ -968,12 +968,21 @@ export default function AdminDashboardPage() {
   const handleApplyProjectDiscount = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedProject) return;
-    const rawVal = Math.max(0, Number(adminDiscountValue.replace(',', '.')) || 0);
-    const baseStagesSum = selectedProject.stages.reduce((acc, s) => acc + s.customPrice, 0);
-    const currentGross =
-      baseStagesSum > 0
-        ? baseStagesSum
-        : selectedProject.totalCost + (selectedProject.discountAmountApplied || 0);
+    setErrorMsg('');
+
+    const rawVal = Math.max(0, parseDiscountNumberInput(adminDiscountValue));
+    if (adminDiscountType === 'percent' && rawVal > 100) {
+      setErrorMsg(
+        'Un descuento en Porcentaje (%) no puede superar 100 %. Si deseas descontar una cantidad fija de dinero, selecciona "Monto fijo".'
+      );
+      return;
+    }
+
+    // Usar SIEMPRE el total real bruto del proyecto (totalCost + descuento previo aplicado),
+    // nunca sobrescribirlo con la suma por defecto de etapas.
+    const currentGross = Number(
+      (selectedProject.totalCost + (selectedProject.discountAmountApplied || 0)).toFixed(2)
+    );
 
     let applied = 0;
     if (adminDiscountType === 'percent' && rawVal > 0) {

@@ -69,8 +69,23 @@ function obfuscateAlphaNum(raw: string, nonce: string, decode = false): string {
 }
 
 /**
- * Genera un código alfanumérico único, opaco y verificable en cualquier dispositivo
- * (ej. GMD-K4M9-7X2P1A) que no revela el monto a simple vista y rechaza códigos inventados.
+ * Parsea de forma segura un número escrito con comas o puntos (ej. "2,500" -> 2500, "2500.50" -> 2500.5).
+ */
+export function parseDiscountNumberInput(raw: string): number {
+  const cleaned = raw.trim().replace(/\s+/g, '');
+  if (!cleaned) return 0;
+  // Si tiene coma seguida de 3 dígitos (ej. 2,500 o 12,000.50), la coma es separador de miles
+  if (/^\d{1,3}(,\d{3})+(\.\d+)?$/.test(cleaned)) {
+    return Number(cleaned.replace(/,/g, '')) || 0;
+  }
+  // Si tiene solo una coma decimal (ej. 10,5), convertirla a punto decimal
+  return Number(cleaned.replace(',', '.')) || 0;
+}
+
+/**
+ * Genera un código alfanumérico único, opaco y verificable en cualquier dispositivo:
+ * - GMP-XXXX-XXXXXX -> Porcentaje (%)
+ * - GMM-XXXX-XXXXXX -> Monto fijo en dinero
  */
 export function generateAlphanumericDiscountCode(params: {
   discountType: PromoDiscountType;
@@ -83,6 +98,7 @@ export function generateAlphanumericDiscountCode(params: {
       : Math.max(1, Number(params.discountValue) || 0);
 
   const typeFlag = params.discountType === 'percent' ? 1 : 2;
+  const prefix = params.discountType === 'percent' ? 'GMP' : 'GMM';
   const currencyIdx = Math.max(0, CURRENCY_ORDER.indexOf(params.currency));
   const metaNum = typeFlag * 6 + currencyIdx; // 6..17 -> 1 char Base36
   const metaChar = metaNum.toString(36).toUpperCase();
@@ -98,12 +114,12 @@ export function generateAlphanumericDiscountCode(params: {
   const check = computeChecksum4(core);
   const fullBody = `${core}${check}`;
 
-  // Formato limpio alfanumérico: GMD-XXXX-XXXXXX
-  return `GMD-${fullBody.slice(0, 4)}-${fullBody.slice(4)}`;
+  // Formato limpio alfanumérico: GMP-XXXX-XXXXXX (%) o GMM-XXXX-XXXXXX (Monto fijo)
+  return `${prefix}-${fullBody.slice(0, 4)}-${fullBody.slice(4)}`;
 }
 
 /**
- * Decodifica y verifica la firma de un código alfanumérico GMD-...
+ * Decodifica y verifica la firma de un código alfanumérico GMP-... / GMM-... / GMD-...
  */
 export function decodeAlphanumericDiscountCode(rawInput: string): {
   valid: boolean;
@@ -113,7 +129,8 @@ export function decodeAlphanumericDiscountCode(rawInput: string): {
   currency?: CurrencyCode;
 } {
   const cleaned = rawInput.toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (!cleaned.startsWith('GMD') || cleaned.length < 10) {
+  const prefix = cleaned.slice(0, 3);
+  if ((prefix !== 'GMD' && prefix !== 'GMP' && prefix !== 'GMM') || cleaned.length < 10) {
     return { valid: false, normalizedCode: rawInput.trim().toUpperCase() };
   }
 
@@ -148,13 +165,14 @@ export function decodeAlphanumericDiscountCode(rawInput: string): {
     return { valid: false, normalizedCode: rawInput.trim().toUpperCase() };
   }
 
-  const discountType: PromoDiscountType = typeFlag === 1 ? 'percent' : 'amount';
+  const discountType: PromoDiscountType =
+    prefix === 'GMM' ? 'amount' : prefix === 'GMP' ? 'percent' : typeFlag === 1 ? 'percent' : 'amount';
   const discountValue = Number((valueCents / 100).toFixed(2));
   if (discountType === 'percent' && discountValue > 100) {
     return { valid: false, normalizedCode: rawInput.trim().toUpperCase() };
   }
 
-  const normalizedCode = `GMD-${body.slice(0, 4)}-${body.slice(4)}`;
+  const normalizedCode = `${prefix}-${body.slice(0, 4)}-${body.slice(4)}`;
   return {
     valid: true,
     normalizedCode,
@@ -411,11 +429,11 @@ export async function validateDiscountCode(params: {
 
   const labelDetail =
     effectiveType === 'percent'
-      ? `${effectiveValue}%`
-      : formatMoney(effectiveValue, effectiveCurrency);
+      ? `${effectiveValue} %`
+      : `Monto fijo ${formatMoney(effectiveValue, effectiveCurrency)}`;
 
   const reasonText = foundRecord?.reason
-    ? `${foundRecord.reason} (${normalized})`
+    ? `${foundRecord.reason} · ${labelDetail} (${normalized})`
     : `Código autorizado ${normalized} (-${labelDetail})`;
 
   return {

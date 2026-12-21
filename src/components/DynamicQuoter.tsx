@@ -35,6 +35,7 @@ import {
 } from '@/lib/dr-calendar';
 import {
   markDiscountCodeUsed,
+  parseDiscountNumberInput,
   validateDiscountCode,
 } from '@/lib/discount-codes';
 import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
@@ -426,7 +427,7 @@ export default function DynamicQuoter() {
 
   const activeSpecs = specsAgreement === 'disagree' ? clientSpecsSnapshot : detectedSpecsSnapshot;
 
-  const parsedDiscountValue = Math.max(0, Number(discountValue.replace(',', '.')) || 0);
+  const parsedDiscountValue = Math.max(0, parseDiscountNumberInput(discountValue));
 
   const breakdown = calculateQuoteBreakdown({
     clientName: clientName || 'Autor gmDEI',
@@ -2134,7 +2135,9 @@ export default function DynamicQuoter() {
                     <div className="flex justify-between font-bold text-[#1E634B]">
                       <span>
                         Descuento aplicado
-                        {discountType === 'percent' ? ` (${breakdown.discountValue} %)` : ''}
+                        {discountType === 'percent'
+                          ? ` (${breakdown.discountValue} %)`
+                          : ' (Monto fijo)'}
                       </span>
                       <span>- {formatMoney(breakdown.discountAmount, selectedCurrency)}</span>
                     </div>
