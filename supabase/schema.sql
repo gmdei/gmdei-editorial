@@ -137,6 +137,7 @@ create table if not exists public.projects (
   deposit_50 numeric(10,2) not null default 0,
   deposit_paid boolean not null default false,
   balance_paid boolean not null default false,
+  payment_plan jsonb default null,
   -- Etapa 3: Comprobante de transferencia 50% estricto
   payment_amount_reported numeric(10,2) default 0,
   payment_proof_url text default '',

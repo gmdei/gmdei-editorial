@@ -8,6 +8,7 @@ import {
   DiscountType,
   EDITORIAL_STAGES_11,
   EditorialProject,
+  PaymentPlan,
   PricingSettings,
   ProjectOverallStatus,
   STAGE_STATUS_META,
@@ -18,6 +19,7 @@ import {
   convertUsdToCurrency,
   formatMoney,
   getExchangeRateForCurrency,
+  getProjectFinancialBalance,
 } from '@/lib/editorial-data';
 import {
   AdminPrivateGoalSettings,
@@ -57,6 +59,7 @@ import AvailabilityCalendarDR from '@/components/AvailabilityCalendarDR';
 import AdminGoalClockGauge from '@/components/AdminGoalClockGauge';
 import AdminPendingQuotesPanel from '@/components/AdminPendingQuotesPanel';
 import AdminDiscountCodesPanel from '@/components/AdminDiscountCodesPanel';
+import AdminPaymentPlanPanel from '@/components/AdminPaymentPlanPanel';
 import { createDiscountCode, parseDiscountNumberInput } from '@/lib/discount-codes';
 import {
   generateContractPdfBytes,
@@ -608,6 +611,20 @@ export default function AdminDashboardPage() {
       return;
     }
 
+    // CANDADO DE SALDO COMPLETO: Prohibido enviar archivos finales (Etapas 10 y 11) sin saldar el 100 % de la factura
+    if (stageId === 10 || stageId === 11) {
+      const finBalance = getProjectFinancialBalance(selectedProject);
+      if (!finBalance.isFullyPaid) {
+        setErrorMsg(
+          `🔒 SALDO PENDIENTE: No se pueden enviar los archivos finales en la Etapa ${stageId} hasta que el cliente salde el 100 % de la factura. Falta por pagar: ${formatMoney(
+            finBalance.remainingBalance,
+            selectedProject.currency
+          )}.`
+        );
+        return;
+      }
+    }
+
     const stState = selectedProject.stages.find((s) => s.id === stageId);
     if (!stState || stState.status === 'locked') {
       setErrorMsg(`La Etapa ${stageId} está bloqueada.`);
@@ -715,6 +732,18 @@ export default function AdminDashboardPage() {
       );
       return;
     }
+    if (stageId === 11) {
+      const finBalance = getProjectFinancialBalance(selectedProject);
+      if (!finBalance.isFullyPaid) {
+        setErrorMsg(
+          `🔒 SALDO PENDIENTE: No se puede finalizar la Etapa 11 mientras el cliente tenga saldo pendiente (${formatMoney(
+            finBalance.remainingBalance,
+            selectedProject.currency
+          )}). Confirma todas las cuotas / saldo final primero.`
+        );
+        return;
+      }
+    }
 
     const nowIso = new Date().toISOString();
     const isClosing = stageId === 11;
@@ -763,6 +792,190 @@ export default function AdminDashboardPage() {
               2,
               '0'
             )} desbloqueada.`
+      );
+    }
+  };
+
+  // ACUERDOS DE PAGO EN CUOTAS (> 2 PAGOS CON +5 % EN CADA CUOTA) Y CONTROL DE SALDO COMPLETO
+  const handleSavePaymentPlan = async (
+    nextPlan: PaymentPlan | null,
+    newTotalCost: number,
+    newDeposit50: number
+  ) => {
+    if (!selectedProject) return;
+    const allPaid = nextPlan ? nextPlan.installments.every((q) => q.paid) : selectedProject.balancePaid;
+    const firstPaid = nextPlan ? Boolean(nextPlan.installments[0]?.paid) : selectedProject.depositPaid;
+    const ok = await updateSelectedProject(
+      (p) => ({
+        ...p,
+        paymentPlan: nextPlan,
+        totalCost: newTotalCost,
+        deposit50: newDeposit50,
+        depositPaid: nextPlan ? firstPaid || p.depositPaid : p.depositPaid,
+        balancePaid: allPaid,
+      }),
+      [
+        createAuditLogEntry({
+          stageNumber: selectedProject.currentStage || 3,
+          actorRole: 'admin',
+          actorName: session?.fullName || 'Admin gmDEI',
+          eventType: 'file_sent',
+          notes: nextPlan
+            ? `Acuerdo especial de pago configurado en ${nextPlan.installmentCount} cuotas (+${nextPlan.surchargePercentPerQuota} % en cada cuota). Nuevo total factura: ${formatMoney(
+                newTotalCost,
+                selectedProject.currency
+              )} (${formatMoney(
+                nextPlan.installments[0]?.totalAmount || 0,
+                selectedProject.currency
+              )} por cuota).`
+            : `Proyecto devuelto al plan estándar de 2 pagos (50 % / 50 %). Total restaurado: ${formatMoney(
+                newTotalCost,
+                selectedProject.currency
+              )}.`,
+        }),
+      ]
+    );
+    if (ok) {
+      setFeedbackMsg(
+        nextPlan
+          ? `✓ Acuerdo de ${nextPlan.installmentCount} cuotas (+5 % c/u) guardado. Total actualizado a ${formatMoney(
+              newTotalCost,
+              selectedProject.currency
+            )}.`
+          : `✓ Plan estándar de 2 pagos restaurado (${formatMoney(
+              newTotalCost,
+              selectedProject.currency
+            )}).`
+      );
+    }
+  };
+
+  const handleToggleInstallmentPaid = async (installmentNumber: number) => {
+    if (!selectedProject?.paymentPlan?.enabled) return;
+    const nowIso = new Date().toISOString();
+    const targetQ = selectedProject.paymentPlan.installments.find(
+      (q) => q.number === installmentNumber
+    );
+    if (!targetQ) return;
+    const nextPaid = !targetQ.paid;
+
+    const updatedInstallments = selectedProject.paymentPlan.installments.map((q) =>
+      q.number === installmentNumber
+        ? { ...q, paid: nextPaid, paidAt: nextPaid ? nowIso : undefined }
+        : q
+    );
+    const updatedPlan: PaymentPlan = {
+      ...selectedProject.paymentPlan,
+      installments: updatedInstallments,
+      updatedAt: nowIso,
+    };
+    const anyPaid = updatedInstallments.some((q) => q.paid);
+    const allPaid = updatedInstallments.every((q) => q.paid);
+
+    const ok = await updateSelectedProject(
+      (p) => ({
+        ...p,
+        paymentPlan: updatedPlan,
+        depositPaid: anyPaid,
+        paymentValidated: anyPaid || p.paymentValidated,
+        paymentValidatedAt: anyPaid ? p.paymentValidatedAt || nowIso : p.paymentValidatedAt,
+        projectStatus:
+          anyPaid && p.projectStatus === 'quoted' ? 'active' : p.projectStatus,
+        balancePaid: allPaid,
+        stages:
+          anyPaid && p.currentStage < 4
+            ? p.stages.map((st) => {
+                if (st.id <= 3) {
+                  return {
+                    ...st,
+                    status: 'approved' as StageStatus,
+                    approvedAt: st.approvedAt || nowIso,
+                    approvedBy: st.approvedBy || 'Cuota confirmada en banco (Admin)',
+                  };
+                }
+                if (st.id === 4 && st.status === 'locked') {
+                  return { ...st, status: 'in_progress' as StageStatus };
+                }
+                return st;
+              })
+            : p.stages,
+      }),
+      [
+        createAuditLogEntry({
+          stageNumber: 3,
+          actorRole: 'admin',
+          actorName: session?.fullName || 'Admin gmDEI',
+          eventType: 'payment_validated',
+          notes: nextPaid
+            ? `${targetQ.label} (${formatMoney(
+                targetQ.totalAmount,
+                selectedProject.currency
+              )}) marcada como PAGADA en banco.${
+                allPaid ? ' ¡Factura 100 % saldada! Envío de archivos finales habilitado.' : ''
+              }`
+            : `${targetQ.label} desmarcada como pendiente.`,
+        }),
+      ]
+    );
+    if (ok) {
+      setFeedbackMsg(
+        nextPaid
+          ? allPaid
+            ? `✓ ${targetQ.label} pagada. ¡Factura 100 % saldada! Ya puedes enviar los archivos finales.`
+            : `✓ ${targetQ.label} (${formatMoney(
+                targetQ.totalAmount,
+                selectedProject.currency
+              )}) marcada como pagada y reflejada en el Reloj de Meta.`
+          : `${targetQ.label} marcada como pendiente.`
+      );
+    }
+  };
+
+  const handleUpdateInstallmentDueDate = async (installmentNumber: number, dueDate: string) => {
+    if (!selectedProject?.paymentPlan?.enabled) return;
+    const updatedPlan: PaymentPlan = {
+      ...selectedProject.paymentPlan,
+      installments: selectedProject.paymentPlan.installments.map((q) =>
+        q.number === installmentNumber ? { ...q, dueDate } : q
+      ),
+      updatedAt: new Date().toISOString(),
+    };
+    await updateSelectedProject((p) => ({
+      ...p,
+      paymentPlan: updatedPlan,
+    }));
+  };
+
+  const handleToggleStandardBalancePaid = async () => {
+    if (!selectedProject) return;
+    const nextBalancePaid = !selectedProject.balancePaid;
+    const ok = await updateSelectedProject(
+      (p) => ({
+        ...p,
+        balancePaid: nextBalancePaid,
+        depositPaid: nextBalancePaid ? true : p.depositPaid,
+        paymentValidated: nextBalancePaid ? true : p.paymentValidated,
+      }),
+      [
+        createAuditLogEntry({
+          stageNumber: 10,
+          actorRole: 'admin',
+          actorName: session?.fullName || 'Admin gmDEI',
+          eventType: 'payment_validated',
+          notes: nextBalancePaid
+            ? `Saldo final de la factura (${formatMoney(
+                selectedProject.totalCost,
+                selectedProject.currency
+              )}) confirmado 100 % PAGADO en banco. Archivos finales habilitados.`
+            : 'Saldo final desmarcado como pendiente. Envío de archivos finales bloqueado.',
+        }),
+      ]
+    );
+    if (ok) {
+      setFeedbackMsg(
+        nextBalancePaid
+          ? `✓ Factura 100 % saldada para "${selectedProject.bookTitle}". Ya puedes enviar los archivos finales en Etapas 10 y 11.`
+          : 'Saldo final marcado como pendiente. El envío de archivos finales quedó bloqueado.'
       );
     }
   };
@@ -2244,6 +2457,15 @@ export default function AdminDashboardPage() {
               onRecordWorkSession={handleRecordWorkSession}
             />
 
+            {/* ACUERDOS DE PAGO (> 2 CUOTAS CON +5 % EN CADA CUOTA) Y CANDADO DE SALDO COMPLETO */}
+            <AdminPaymentPlanPanel
+              project={selectedProject}
+              onSavePaymentPlan={handleSavePaymentPlan}
+              onToggleInstallmentPaid={handleToggleInstallmentPaid}
+              onUpdateInstallmentDueDate={handleUpdateInstallmentDueDate}
+              onToggleStandardBalancePaid={handleToggleStandardBalancePaid}
+            />
+
             {/* FECHA ESTIMADA DE ENTREGA (EDITABLE) + DESCUENTO / REBAJA */}
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] px-4 py-3 text-xs">
               <span className="font-bold text-[#07517A]">
@@ -2829,10 +3051,38 @@ export default function AdminDashboardPage() {
                                   />
                                 </div>
 
+                                {(stageDef.id === 10 || stageDef.id === 11) &&
+                                  !getProjectFinancialBalance(selectedProject).isFullyPaid && (
+                                    <div className="rounded-xl border-2 border-[#E93416] bg-[#FFF5F2] p-3 text-xs font-bold text-[#A23A1F] space-y-1.5">
+                                      <p>
+                                        🔒 CANDADO DE SALDO COMPLETO: Falta por pagar{' '}
+                                        <strong>
+                                          {formatMoney(
+                                            getProjectFinancialBalance(selectedProject)
+                                              .remainingBalance,
+                                            selectedProject.currency
+                                          )}
+                                        </strong>
+                                        . El cliente debe saldar el 100 % de la factura antes de
+                                        enviar los archivos finales o cerrar la Etapa 11.
+                                      </p>
+                                      <a
+                                        href="#panel-acuerdo-pagos"
+                                        className="inline-block text-[#07517A] underline"
+                                      >
+                                        Ir a Facturación y Cuotas para confirmar pago ↑
+                                      </a>
+                                    </div>
+                                  )}
+
                                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                                   <button
                                     type="button"
-                                    disabled={isSendingStage}
+                                    disabled={
+                                      isSendingStage ||
+                                      ((stageDef.id === 10 || stageDef.id === 11) &&
+                                        !getProjectFinancialBalance(selectedProject).isFullyPaid)
+                                    }
                                     onClick={() => handleSendDeliverableToClient(stageDef.id)}
                                     className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#07517A] px-4 py-2 text-xs font-bold text-white hover:bg-[#07517A]/90 disabled:opacity-50"
                                   >

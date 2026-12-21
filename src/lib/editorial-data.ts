@@ -277,6 +277,30 @@ export interface CorrectionLogItem {
   createdAt: string;
 }
 
+export interface PaymentInstallment {
+  number: number; // Cuota 1, 2, 3, ... N
+  label: string; // "Cuota 1 de 4"
+  baseAmount: number; // Monto base de la cuota antes del +5 %
+  surchargePercent: number; // Siempre +5 % sobre cada cuota
+  surchargeAmount: number; // Recargo del 5 % en esta cuota
+  totalAmount: number; // Total a pagar en esta cuota (base + 5 %)
+  dueDate?: string; // Fecha acordada opcional (YYYY-MM-DD)
+  paid: boolean; // ¿Ya ingresó al banco?
+  paidAt?: string; // Fecha ISO de confirmación
+  note?: string;
+}
+
+export interface PaymentPlan {
+  enabled: boolean;
+  installmentCount: number; // 3 a 12 cuotas
+  surchargePercentPerQuota: number; // 5 (% fijo sobre cada cuota)
+  originalBaseTotal: number; // Total antes del recargo por acuerdo de cuotas
+  totalWithSurcharge: number; // Total factura con +5 % en cada cuota
+  installments: PaymentInstallment[];
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface EditorialProject {
   id: string;
   code: string;
@@ -312,6 +336,8 @@ export interface EditorialProject {
   deposit50: number;
   depositPaid: boolean;
   balancePaid: boolean;
+  /** Acuerdo especial de pagos en > 2 cuotas (siempre +5 % a cada cuota) */
+  paymentPlan?: PaymentPlan | null;
   // Etapa 3: Comprobante estricto 50%
   paymentAmountReported?: number;
   paymentProofUrl?: string;
@@ -359,6 +385,138 @@ export interface EditorialProject {
   auditLogs: StageAuditLog[];
   createdAt: string;
   updatedAt: string;
+}
+
+/**
+ * Construye un acuerdo de pago en N cuotas (> 2 pagos), aplicando SIEMPRE
+ * un recargo del 5 % sobre cada cuota establecida.
+ */
+export function buildPaymentPlanWithSurcharge(params: {
+  originalBaseTotal: number;
+  installmentCount: number;
+  surchargePercentPerQuota?: number;
+  existingInstallments?: PaymentInstallment[];
+}): PaymentPlan {
+  const count = Math.min(12, Math.max(3, Math.floor(params.installmentCount || 3)));
+  const surchargePct = params.surchargePercentPerQuota ?? 5;
+  const baseTotal = Math.max(0, Number((params.originalBaseTotal || 0).toFixed(2)));
+  const targetTotalWithSurcharge = Number((baseTotal * (1 + surchargePct / 100)).toFixed(2));
+  const nowIso = new Date().toISOString();
+
+  const perBase = Number((baseTotal / count).toFixed(2));
+  const perSurcharge = Number((perBase * (surchargePct / 100)).toFixed(2));
+  const perTotal = Number((perBase + perSurcharge).toFixed(2));
+
+  const installments: PaymentInstallment[] = [];
+  let runningBase = 0;
+  let runningTotal = 0;
+
+  for (let i = 1; i <= count; i++) {
+    const isLast = i === count;
+    const prev = params.existingInstallments?.find((x) => x.number === i);
+    const baseAmt = isLast
+      ? Number((baseTotal - runningBase).toFixed(2))
+      : perBase;
+    const totalAmt = isLast
+      ? Number((targetTotalWithSurcharge - runningTotal).toFixed(2))
+      : perTotal;
+    const surchargeAmt = Number((totalAmt - baseAmt).toFixed(2));
+
+    runningBase = Number((runningBase + baseAmt).toFixed(2));
+    runningTotal = Number((runningTotal + totalAmt).toFixed(2));
+
+    installments.push({
+      number: i,
+      label: `Cuota ${i} de ${count}`,
+      baseAmount: Math.max(0, baseAmt),
+      surchargePercent: surchargePct,
+      surchargeAmount: Math.max(0, surchargeAmt),
+      totalAmount: Math.max(0, totalAmt),
+      dueDate: prev?.dueDate || '',
+      paid: Boolean(prev?.paid),
+      paidAt: prev?.paidAt,
+      note: prev?.note || '',
+    });
+  }
+
+  return {
+    enabled: true,
+    installmentCount: count,
+    surchargePercentPerQuota: surchargePct,
+    originalBaseTotal: baseTotal,
+    totalWithSurcharge: targetTotalWithSurcharge,
+    installments,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+}
+
+/**
+ * Calcula el saldo financiero exacto de un proyecto (tanto en plan estándar 50/50
+ * como en acuerdo especial de N cuotas con +5 %). Usado en /admin, /mi-proyecto,
+ * Reloj de Meta y candado de envío/descarga de archivos finales (Etapas 10 y 11).
+ */
+export function getProjectFinancialBalance(project: EditorialProject): {
+  invoiceTotal: number;
+  paidAmount: number;
+  remainingBalance: number;
+  paidCount: number;
+  totalInstallments: number;
+  isFullyPaid: boolean;
+  hasCustomPlan: boolean;
+} {
+  const plan = project.paymentPlan;
+  if (plan && plan.enabled && Array.isArray(plan.installments) && plan.installments.length > 0) {
+    const invoiceTotal = Number(
+      (
+        plan.totalWithSurcharge ||
+        plan.installments.reduce((acc, q) => acc + (q.totalAmount || 0), 0)
+      ).toFixed(2)
+    );
+    const paidAmount = Number(
+      plan.installments
+        .filter((q) => q.paid)
+        .reduce((acc, q) => acc + (q.totalAmount || 0), 0)
+        .toFixed(2)
+    );
+    const remainingBalance = Math.max(0, Number((invoiceTotal - paidAmount).toFixed(2)));
+    const paidCount = plan.installments.filter((q) => q.paid).length;
+    const isFullyPaid =
+      plan.installments.every((q) => q.paid) || (invoiceTotal > 0 && remainingBalance < 0.01);
+
+    return {
+      invoiceTotal,
+      paidAmount,
+      remainingBalance,
+      paidCount,
+      totalInstallments: plan.installments.length,
+      isFullyPaid,
+      hasCustomPlan: true,
+    };
+  }
+
+  // Plan estándar de 2 pagos (50 % inicial + 50 % saldo final)
+  const invoiceTotal = Math.max(0, Number((project.totalCost || 0).toFixed(2)));
+  const initial50Paid = Boolean(project.depositPaid || project.paymentValidated);
+  const fullPaid = Boolean(project.balancePaid);
+  const paidAmount = fullPaid
+    ? invoiceTotal
+    : initial50Paid
+    ? Math.min(invoiceTotal, Number((project.deposit50 || invoiceTotal * 0.5).toFixed(2)))
+    : 0;
+  const remainingBalance = Math.max(0, Number((invoiceTotal - paidAmount).toFixed(2)));
+  const paidCount = fullPaid ? 2 : initial50Paid ? 1 : 0;
+  const isFullyPaid = fullPaid || (invoiceTotal > 0 && remainingBalance < 0.01);
+
+  return {
+    invoiceTotal,
+    paidAmount,
+    remainingBalance,
+    paidCount,
+    totalInstallments: 2,
+    isFullyPaid,
+    hasCustomPlan: false,
+  };
 }
 
 export const STAGE_STATUS_META: Record<

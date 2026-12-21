@@ -16,6 +16,7 @@ import {
   StageStatus,
   convertUsdToCurrency,
   formatMoney,
+  getProjectFinancialBalance,
 } from '@/lib/editorial-data';
 import {
   AuthSessionUser,
@@ -346,6 +347,7 @@ export default function MiProyectoPage() {
   const isStage9BlockedByCover = stageDef.id === 9 && !project.coverApproved;
   const stage10Validation = validateStage10UppercasePhrase(uppercasePhraseInput);
   const stageStatusMeta = STAGE_STATUS_META[stageState.status];
+  const clientFinancialBalance = getProjectFinancialBalance(project);
 
   // Filtrar historial de auditoría de esta etapa
   const stageAuditHistory = (project.auditLogs || []).filter(
@@ -1212,6 +1214,76 @@ export default function MiProyectoPage() {
                 </ol>
               </div>
 
+              {/* Estado de cuenta / Plan de pagos acordado (2 pagos estándar o N cuotas con +5 %) */}
+              <div className="rounded-xl border border-[#DCE4E4] bg-[#F8FAFC] p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#07517A]">
+                      {clientFinancialBalance.hasCustomPlan
+                        ? `ACUERDO DE PAGO EN ${clientFinancialBalance.totalInstallments} CUOTAS (+5 % POR CUOTA)`
+                        : 'ESTADO DE CUENTA DE TU FACTURA (2 PAGOS: 50 % / 50 %)'}
+                    </span>
+                    <p className="mt-0.5 text-xs text-[#425B69]">
+                      Total factura:{' '}
+                      <strong className="text-[#07517A]">
+                        {formatMoney(clientFinancialBalance.invoiceTotal, project.currency)}
+                      </strong>{' '}
+                      · Pagado:{' '}
+                      <strong className="text-[#1E634B]">
+                        {formatMoney(clientFinancialBalance.paidAmount, project.currency)}
+                      </strong>{' '}
+                      · Saldo pendiente:{' '}
+                      <strong className="text-[#E93416]">
+                        {formatMoney(clientFinancialBalance.remainingBalance, project.currency)}
+                      </strong>
+                    </p>
+                  </div>
+                  <span
+                    className={`rounded-full px-3 py-1 text-[11px] font-extrabold ${
+                      clientFinancialBalance.isFullyPaid
+                        ? 'bg-[#E8F2ED] text-[#1E634B]'
+                        : 'bg-[#FFF5F2] text-[#C82A10]'
+                    }`}
+                  >
+                    {clientFinancialBalance.isFullyPaid
+                      ? '✓ Factura 100 % Saldada'
+                      : '🔒 Saldo pendiente para entrega final'}
+                  </span>
+                </div>
+
+                {project.paymentPlan?.enabled && (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                    {project.paymentPlan.installments.map((q) => (
+                      <div
+                        key={q.number}
+                        className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
+                          q.paid
+                            ? 'border-[#28765A]/40 bg-[#E8F2ED]/70 text-[#1E634B]'
+                            : 'border-[#DCE4E4] bg-white text-[#193847]'
+                        }`}
+                      >
+                        <div>
+                          <span className="font-bold">{q.label}</span>
+                          {q.dueDate && (
+                            <span className="block font-mono text-[10px] text-[#526C7A]">
+                              Fecha: {q.dueDate}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-right">
+                          <span className="block font-mono font-extrabold">
+                            {formatMoney(q.totalAmount, project.currency)}
+                          </span>
+                          <span className="text-[10px] font-bold">
+                            {q.paid ? '✓ Pagada' : 'Pendiente'}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* Calendario RD desplegable para que el cliente consulte feriados y carga anónima */}
               <details className="editorial-disclosure rounded-xl border border-[#DCE4E4] bg-[#FBFCFD] p-3.5">
                 <summary className="text-xs font-bold text-[#07517A]">
@@ -2004,7 +2076,7 @@ export default function MiProyectoPage() {
                           Registrar Declaración en MAYÚSCULAS
                         </button>
 
-                        {stage10Validation.isValid ? (
+                        {stage10Validation.isValid && clientFinancialBalance.isFullyPaid ? (
                           <a
                             href={withBasePath(project.finalFilesUrl || '/ATENEO_OCOENO_FINAL.pdf')}
                             download={`ARTE_FINAL_${project.code}.pdf`}
@@ -2013,6 +2085,13 @@ export default function MiProyectoPage() {
                             <Download className="h-4 w-4" aria-hidden="true" />
                             Descargar Archivo Final + ISBN
                           </a>
+                        ) : !clientFinancialBalance.isFullyPaid ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-xl border border-[#E93416]/40 bg-[#FFF5F2] px-4 py-2.5 text-xs font-bold text-[#C82A10]">
+                            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                            Saldo pendiente (
+                            {formatMoney(clientFinancialBalance.remainingBalance, project.currency)}
+                            ): salda el 100 % de la factura para liberar archivos finales
+                          </span>
                         ) : (
                           <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-200 px-4 py-2.5 text-xs font-bold text-slate-600">
                             <Lock className="h-3.5 w-3.5" aria-hidden="true" />
@@ -2023,24 +2102,57 @@ export default function MiProyectoPage() {
                     </div>
                   )}
 
-                  {/* ETAPA 11: DESCARGA FINAL + ISBN */}
+                  {/* ETAPA 11: DESCARGA FINAL + ISBN (Requiere saldo completo 100 % de la factura) */}
                   {stageDef.id === 11 && (
-                    <div className="mt-6 rounded-2xl border-2 border-[#28765A] bg-[#E8F2ED] p-6 space-y-3">
-                      <h3 className="font-editorial text-xl font-bold text-[#1E634B]">
+                    <div
+                      className={`mt-6 rounded-2xl border-2 p-6 space-y-3 ${
+                        clientFinancialBalance.isFullyPaid
+                          ? 'border-[#28765A] bg-[#E8F2ED]'
+                          : 'border-[#E93416]/50 bg-[#FFF5F2]'
+                      }`}
+                    >
+                      <h3
+                        className={`font-editorial text-xl font-bold ${
+                          clientFinancialBalance.isFullyPaid ? 'text-[#1E634B]' : 'text-[#C82A10]'
+                        }`}
+                      >
                         Paquete Final de Imprenta + Registro ISBN ({project.isbnCode || 'Asignado'})
                       </h3>
-                      <p className="text-xs text-[#193847]">
-                        Tus archivos finales ya están liberados. Al concluir la Etapa 11 se genera
-                        la Bitácora Final completa del proyecto en <code>/admin</code>.
-                      </p>
-                      <a
-                        href={withBasePath(project.finalFilesUrl || '/ATENEO_OCOENO_FINAL.pdf')}
-                        download={`PAQUETE_FINAL_IMPRENTA_${project.code}.pdf`}
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-xs font-bold text-white"
-                      >
-                        <Download className="h-4 w-4" aria-hidden="true" />
-                        Descargar Paquete Maestro de Imprenta (PDF/X)
-                      </a>
+                      {clientFinancialBalance.isFullyPaid ? (
+                        <>
+                          <p className="text-xs text-[#193847]">
+                            Tu factura está 100 % saldada y tus archivos finales ya están
+                            liberados. Al concluir la Etapa 11 se genera la Bitácora Final completa
+                            del proyecto en <code>/admin</code>.
+                          </p>
+                          <a
+                            href={withBasePath(project.finalFilesUrl || '/ATENEO_OCOENO_FINAL.pdf')}
+                            download={`PAQUETE_FINAL_IMPRENTA_${project.code}.pdf`}
+                            className="inline-flex items-center gap-2 rounded-xl bg-[#07517A] px-5 py-2.5 text-xs font-bold text-white"
+                          >
+                            <Download className="h-4 w-4" aria-hidden="true" />
+                            Descargar Paquete Maestro de Imprenta (PDF/X)
+                          </a>
+                        </>
+                      ) : (
+                        <div className="space-y-2 text-xs text-[#A23A1F]">
+                          <p className="font-bold">
+                            🔒 Para liberar el envío y descarga de tus archivos finales e ISBN es
+                            requisito completar el saldo total de tu factura.
+                          </p>
+                          <p>
+                            Saldo pendiente actual:{' '}
+                            <strong className="font-mono text-sm">
+                              {formatMoney(
+                                clientFinancialBalance.remainingBalance,
+                                project.currency
+                              )}
+                            </strong>
+                            . Una vez confirmada la transferencia por el equipo de gmDEI, este botón
+                            se desbloqueará automáticamente.
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
 

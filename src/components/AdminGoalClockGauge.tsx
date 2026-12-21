@@ -8,6 +8,7 @@ import {
   SUPPORTED_CURRENCIES,
   formatMoney,
   getExchangeRateForCurrency,
+  getProjectFinancialBalance,
 } from '@/lib/editorial-data';
 import { AdminPrivateGoalSettings } from '@/lib/supabase';
 import {
@@ -73,12 +74,10 @@ export default function AdminGoalClockGauge({
     let totalBudgetedHoursAll = 0;
 
     for (const p of projects) {
-      const convertedTotal = toGoalCurrency(p.totalCost || 0, p.currency || 'USD', p.exchangeRate);
-      const convertedDeposit50 = toGoalCurrency(
-        p.deposit50 || (p.totalCost || 0) * 0.5,
-        p.currency || 'USD',
-        p.exchangeRate
-      );
+      const fin = getProjectFinancialBalance(p);
+      const convertedTotal = toGoalCurrency(fin.invoiceTotal, p.currency || 'USD', p.exchangeRate);
+      const convertedPaid = toGoalCurrency(fin.paidAmount, p.currency || 'USD', p.exchangeRate);
+      const convertedUnpaid = Math.max(0, Number((convertedTotal - convertedPaid).toFixed(2)));
       let rawDiscountInProjectCurrency = p.discountAmountApplied || 0;
       if (rawDiscountInProjectCurrency <= 0 && p.discountValue && p.discountValue > 0) {
         if (p.discountType === 'amount') {
@@ -102,25 +101,27 @@ export default function AdminGoalClockGauge({
       totalBudgetedHoursAll += projHours;
 
       if (convertedDiscount > 0) {
-        // Solo contar en el reloj los descuentos de proyectos activos, o también de cotizaciones si están incluidas
         const isConfirmedProj =
-          p.paymentValidated || p.projectStatus === 'active' || p.projectStatus === 'completed';
+          p.paymentValidated ||
+          p.projectStatus === 'active' ||
+          p.projectStatus === 'completed' ||
+          fin.paidAmount > 0;
         if (isConfirmedProj || includeQuotesInNeedle) {
           discountsTotal += convertedDiscount;
           discountedProjectsCount += 1;
         }
       }
 
-      if (p.paymentValidated || p.projectStatus === 'active' || p.projectStatus === 'completed') {
+      if (
+        p.paymentValidated ||
+        p.projectStatus === 'active' ||
+        p.projectStatus === 'completed' ||
+        fin.paidAmount > 0
+      ) {
         activeCount += 1;
         contractedHoursTotal += projHours;
-        const paidForProject =
-          p.balancePaid || p.projectStatus === 'completed'
-            ? convertedTotal
-            : Math.min(convertedTotal, convertedDeposit50);
-        const unpaidForProject = Math.max(0, Number((convertedTotal - paidForProject).toFixed(2)));
-        paidTotal += paidForProject;
-        unpaidActiveTotal += unpaidForProject;
+        paidTotal += convertedPaid;
+        unpaidActiveTotal += convertedUnpaid;
       } else {
         // quoted, pending_human_review, pending_payment_validation
         pendingQuotesTotal += convertedTotal;
