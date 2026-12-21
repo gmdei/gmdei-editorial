@@ -454,7 +454,7 @@ export default function AdminWorkHoursTracker({
         <div>
           <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-[#E93416]">
             <Timer className="h-3.5 w-3.5" aria-hidden="true" />
-            SEGUIMIENTO AUTOMÁTICO ADOBE, OFFICE & GEMINI (CHROME) · INACTIVIDAD 1 MIN · ALERTA 1 HORA
+            SEGUIMIENTO AUTOMÁTICO ADOBE, OFFICE, PDF & GEMINI (CHROME) · INACTIVIDAD 1 MIN · ALERTA 1 HORA
           </span>
           <h2 className="font-editorial mt-0.5 text-xl font-bold text-[#07517A]">
             Cuenta Regresiva de Horas Presupuestadas
@@ -502,7 +502,7 @@ export default function AdminWorkHoursTracker({
             {agentConnected ? (
               <>
                 <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
-                Agente Windows Conectado (Adobe, Office y Gemini)
+                Agente Windows Conectado (Adobe, Office, PDF y Gemini)
               </>
             ) : (
               <>
@@ -546,7 +546,7 @@ export default function AdminWorkHoursTracker({
               onChange={(e) => setIncludeGeminiChrome(e.target.checked)}
               className="h-4 w-4 accent-[#E93416]"
             />
-            Incluir Gemini (Chrome)
+            Incluir Gemini / PDF (Chrome)
           </label>
         </div>
       </div>
