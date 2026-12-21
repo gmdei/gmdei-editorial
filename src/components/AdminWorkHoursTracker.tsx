@@ -121,6 +121,7 @@ export default function AdminWorkHoursTracker({
 }: AdminWorkHoursTrackerProps) {
   const [trackerState, setTrackerState] = useState<TrackerState>('stopped');
   const [autoTrackAdobeOffice, setAutoTrackAdobeOffice] = useState<boolean>(true);
+  const [includeGeminiChrome, setIncludeGeminiChrome] = useState<boolean>(true);
   const [agentConnected, setAgentConnected] = useState<boolean>(false);
   const [agentStatus, setAgentStatus] = useState<DesktopAgentStatus | null>(null);
 
@@ -237,7 +238,8 @@ export default function AdminWorkHoursTracker({
       try {
         const controller = new AbortController();
         const timeout = window.setTimeout(() => controller.abort(), 700);
-        const res = await fetch(LOCAL_AGENT_URL, {
+        const agentQueryUrl = `${LOCAL_AGENT_URL}?includeGemini=${includeGeminiChrome ? '1' : '0'}`;
+        const res = await fetch(agentQueryUrl, {
           cache: 'no-store',
           signal: controller.signal,
         });
@@ -345,7 +347,7 @@ export default function AdminWorkHoursTracker({
       window.clearInterval(interval);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoTrackAdobeOffice, project.id, project.budgetedHours, project.workedSeconds, project.bookTitle]);
+  }, [autoTrackAdobeOffice, includeGeminiChrome, project.id, project.budgetedHours, project.workedSeconds, project.bookTitle]);
 
   const handleStartOrConfirmContinue = () => {
     setAlertBanner(null);
@@ -394,7 +396,7 @@ export default function AdminWorkHoursTracker({
         <div>
           <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-widest text-[#E93416]">
             <Timer className="h-3.5 w-3.5" aria-hidden="true" />
-            SEGUIMIENTO AUTOMÁTICO ADOBE & OFFICE · INACTIVIDAD 1 MIN · ALERTA 1 HORA
+            SEGUIMIENTO AUTOMÁTICO ADOBE, OFFICE & GEMINI (CHROME) · INACTIVIDAD 1 MIN · ALERTA 1 HORA
           </span>
           <h2 className="font-editorial mt-0.5 text-xl font-bold text-[#07517A]">
             Cuenta Regresiva de Horas Presupuestadas
@@ -442,12 +444,12 @@ export default function AdminWorkHoursTracker({
             {agentConnected ? (
               <>
                 <Wifi className="h-3.5 w-3.5" aria-hidden="true" />
-                Agente Windows Conectado (Adobe & Office)
+                Agente Windows Conectado (Adobe, Office y Gemini)
               </>
             ) : (
               <>
                 <WifiOff className="h-3.5 w-3.5" aria-hidden="true" />
-                Modo Navegador (Ejecuta iniciar-tracker-adobe-office.bat para Adobe/Office)
+                Modo Navegador (Ejecuta iniciar-tracker-adobe-office.bat para Adobe/Office/Gemini)
               </>
             )}
           </span>
@@ -461,21 +463,32 @@ export default function AdminWorkHoursTracker({
                 ? 'Ventana minimizada (Pausado)'
                 : agentStatus.activeExe
                 ? `Otra app: ${agentStatus.activeExe}`
-                : 'Sin app Adobe/Office en foco'}
+                : 'Sin app Adobe/Office/Gemini en foco'}
               {' · '}Inactivo: {Math.floor(agentStatus.idleSeconds)}s / 60s
             </span>
           )}
         </div>
 
-        <label className="flex cursor-pointer items-center gap-2 font-bold text-[#07517A]">
-          <input
-            type="checkbox"
-            checked={autoTrackAdobeOffice}
-            onChange={(e) => setAutoTrackAdobeOffice(e.target.checked)}
-            className="h-4 w-4 accent-[#28765A]"
-          />
-          Auto-track Adobe y Office
-        </label>
+        <div className="flex flex-wrap items-center gap-3.5">
+          <label className="flex cursor-pointer items-center gap-2 font-bold text-[#07517A]">
+            <input
+              type="checkbox"
+              checked={autoTrackAdobeOffice}
+              onChange={(e) => setAutoTrackAdobeOffice(e.target.checked)}
+              className="h-4 w-4 accent-[#28765A]"
+            />
+            Auto-track Adobe y Office
+          </label>
+          <label className="flex cursor-pointer items-center gap-2 font-bold text-[#07517A]">
+            <input
+              type="checkbox"
+              checked={includeGeminiChrome}
+              onChange={(e) => setIncludeGeminiChrome(e.target.checked)}
+              className="h-4 w-4 accent-[#E93416]"
+            />
+            Incluir Gemini (Chrome)
+          </label>
+        </div>
       </div>
 
       {/* ALERTA DE BLOQUEO (INACTIVIDAD 1 MIN O PARADA AUTOMÁTICA CADA 1 HORA) */}
