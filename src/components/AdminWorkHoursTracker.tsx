@@ -38,6 +38,9 @@ interface DesktopAgentStatus {
   isTargetAppFocused: boolean;
   idleSeconds: number;
   isIdleOver60s: boolean;
+  trackedActiveSeconds?: number;
+  lastDetectedApp?: string | null;
+  idleCrossed60sSeq?: number;
 }
 
 type TrackerState =
@@ -141,6 +144,8 @@ export default function AdminWorkHoursTracker({
   const lastBrowserActivityMsRef = useRef<number>(0);
   const lastAppLabelRef = useRef<string>('');
   const savingLockRef = useRef<boolean>(false);
+  const lastTrackedCounterRef = useRef<number | null>(null);
+  const lastIdleSeqRef = useRef<number | null>(null);
 
   trackerStateRef.current = trackerState;
   elapsedRef.current = sessionElapsedSec;
@@ -153,10 +158,17 @@ export default function AdminWorkHoursTracker({
     setSessionStartedAtIso('');
     setAlertBanner(null);
     lastBrowserActivityMsRef.current = Date.now();
+    lastTrackedCounterRef.current = null;
+    lastIdleSeqRef.current = null;
     if (typeof window !== 'undefined' && 'Notification' in window) {
       setNotifPermission(Notification.permission);
     }
   }, [project.id]);
+
+  // Al cambiar la preferencia de Gemini, reanclar el contador del agente para evitar saltos
+  useEffect(() => {
+    lastTrackedCounterRef.current = null;
+  }, [includeGeminiChrome]);
 
   // Escuchar teclado/mouse en el navegador (respaldo cuando el agente local no está activo)
   useEffect(() => {
@@ -237,7 +249,7 @@ export default function AdminWorkHoursTracker({
       let desktop: DesktopAgentStatus | null = null;
       try {
         const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), 700);
+        const timeout = window.setTimeout(() => controller.abort(), 1500);
         const agentQueryUrl = `${LOCAL_AGENT_URL}?includeGemini=${includeGeminiChrome ? '1' : '0'}`;
         const res = await fetch(agentQueryUrl, {
           cache: 'no-store',
@@ -258,13 +270,25 @@ export default function AdminWorkHoursTracker({
       setAgentStatus(desktop);
       if (desktop?.activeApp) {
         lastAppLabelRef.current = desktop.activeApp;
+      } else if (desktop?.lastDetectedApp) {
+        lastAppLabelRef.current = desktop.lastDetectedApp;
       }
 
       const state = trackerStateRef.current;
+      const agentCounter =
+        connected && typeof desktop?.trackedActiveSeconds === 'number'
+          ? desktop.trackedActiveSeconds
+          : null;
+      const agentIdleSeq =
+        connected && typeof desktop?.idleCrossed60sSeq === 'number'
+          ? desktop.idleCrossed60sSeq
+          : null;
 
       // Si está bloqueado por inactividad (60s) o por pausa horaria (60 min),
       // NUNCA se reactiva solo: espera confirmación explícita del administrador.
       if (state === 'locked_idle_60s' || state === 'locked_hourly_alert') {
+        if (agentCounter !== null) lastTrackedCounterRef.current = agentCounter;
+        if (agentIdleSeq !== null) lastIdleSeqRef.current = agentIdleSeq;
         return;
       }
 
@@ -272,25 +296,74 @@ export default function AdminWorkHoursTracker({
       const idleSec = connected
         ? desktop!.idleSeconds
         : Math.floor((Date.now() - lastBrowserActivityMsRef.current) / 1000);
-      const isIdleOver60 = idleSec >= IDLE_CUTOFF_SECONDS;
+      const idleSeqAdvanced =
+        agentIdleSeq !== null &&
+        lastIdleSeqRef.current !== null &&
+        agentIdleSeq > lastIdleSeqRef.current;
+      if (agentIdleSeq !== null) {
+        lastIdleSeqRef.current = agentIdleSeq;
+      }
+      const isIdleOver60 = idleSec >= IDLE_CUTOFF_SECONDS || idleSeqAdvanced;
 
       // Determinar si el usuario está trabajando en una ventana activa (no minimizada)
       const isWindowMinimizedOrAway = connected
         ? !desktop!.isTargetAppFocused || desktop!.isMinimized
         : document.visibilityState === 'hidden';
 
-      // A) MODO AUTO-TRACKING CON AGENTE WINDOWS (Adobe & Office)
+      // A) MODO AUTO-TRACKING CON AGENTE WINDOWS (Adobe, Office y Gemini en Chrome)
       if (autoTrackAdobeOffice && connected) {
-        // Si está detenido manualmente pero el modo auto-tracking está activado y el usuario entra a Adobe/Office activo (y sin inactividad), se activa automáticamente
-        if (state === 'stopped' && desktop!.isTargetAppFocused && !isIdleOver60) {
-          setSessionStartedAtIso(new Date().toISOString());
-          setTrackerState('running');
+        if (state === 'stopped') {
+          if (agentCounter !== null) lastTrackedCounterRef.current = agentCounter;
+          if (desktop!.isTargetAppFocused && !isIdleOver60) {
+            setSessionStartedAtIso(new Date().toISOString());
+            setTrackerState('running');
+          }
           return;
         }
       }
 
-      // Si está apagado manualmente (y no se auto-activó), no hacer nada
-      if (state === 'stopped') return;
+      // Si está apagado manualmente (y no se auto-activó), mantener ancla sincronizada y salir
+      if (state === 'stopped') {
+        if (agentCounter !== null) lastTrackedCounterRef.current = agentCounter;
+        return;
+      }
+
+      // A.2) SUMAR SEGUNDOS VERIFICADOS POR EL AGENTE WINDOWS (inmune al throttling en 2do plano)
+      let addedSeconds = 0;
+      if (connected && agentCounter !== null) {
+        if (
+          lastTrackedCounterRef.current !== null &&
+          agentCounter >= lastTrackedCounterRef.current
+        ) {
+          addedSeconds = Math.min(ONE_HOUR_SECONDS, agentCounter - lastTrackedCounterRef.current);
+        }
+        lastTrackedCounterRef.current = agentCounter;
+      } else if (!isIdleOver60 && !isWindowMinimizedOrAway) {
+        addedSeconds = 1;
+      }
+
+      if (addedSeconds > 0) {
+        const nextElapsed = elapsedRef.current + addedSeconds;
+        if (nextElapsed >= ONE_HOUR_SECONDS) {
+          setTrackerState('locked_hourly_alert');
+          const remainingAfter = Math.max(
+            0,
+            Math.round((project.budgetedHours || 16) * 3600) -
+              ((project.workedSeconds || 0) + ONE_HOUR_SECONDS)
+          );
+          const msg = `⏰ Se completó 1 hora de trabajo en "${project.bookTitle}". El cronómetro se detuvo automáticamente. Cuenta regresiva restante: ${formatHMS(
+            remainingAfter
+          )} de ${project.budgetedHours}h presupuestadas.`;
+          setAlertBanner({ type: 'hourly', message: msg });
+          playAlertChime(false);
+          sendBrowserNotification('gmDEI · 1 hora completada (Cuenta regresiva)', msg);
+          await commitSessionIfAny('hourly', ONE_HOUR_SECONDS);
+          return;
+        } else {
+          elapsedRef.current = nextElapsed;
+          setSessionElapsedSec(nextElapsed);
+        }
+      }
 
       // B) REGLA DE INACTIVIDAD DE 1 MINUTO (60s sin teclado ni mouse)
       // Desactiva el contador, guarda lo trabajado y BLOQUEA hasta que el administrador confirme continuar
@@ -306,37 +379,14 @@ export default function AdminWorkHoursTracker({
       }
 
       // C) REGLA DE VENTANA MINIMIZADA / CAMBIO DE APP
-      // Se pausa al minimizar o salir de Adobe/Office, y se reactiva automáticamente al volver
+      // Se pausa al minimizar o salir de Adobe/Office/Gemini, y se reactiva automáticamente al volver
       if (isWindowMinimizedOrAway) {
         if (state === 'running') {
           setTrackerState('paused_minimized');
         }
         return;
       } else if (state === 'paused_minimized') {
-        // Volvió a Adobe / Office (o restauró la ventana) antes de cumplir 1 min inactivo -> reactivar automáticamente
         setTrackerState('running');
-      }
-
-      // D) CONTAR +1 SEGUNDO Y VERIFICAR LÍMITE DE 1 HORA (3600s)
-      if (trackerStateRef.current === 'running' || state === 'running' || state === 'paused_minimized') {
-        const nextElapsed = elapsedRef.current + 1;
-        if (nextElapsed >= ONE_HOUR_SECONDS) {
-          setTrackerState('locked_hourly_alert');
-          const remainingAfter = Math.max(
-            0,
-            Math.round((project.budgetedHours || 16) * 3600) -
-              ((project.workedSeconds || 0) + ONE_HOUR_SECONDS)
-          );
-          const msg = `⏰ Se completó 1 hora de trabajo en "${project.bookTitle}". El cronómetro se detuvo automáticamente. Cuenta regresiva restante: ${formatHMS(
-            remainingAfter
-          )} de ${project.budgetedHours}h presupuestadas.`;
-          setAlertBanner({ type: 'hourly', message: msg });
-          playAlertChime(false);
-          sendBrowserNotification('gmDEI · 1 hora completada (Cuenta regresiva)', msg);
-          await commitSessionIfAny('hourly', ONE_HOUR_SECONDS);
-        } else {
-          setSessionElapsedSec(nextElapsed);
-        }
       }
     };
 
@@ -352,6 +402,14 @@ export default function AdminWorkHoursTracker({
   const handleStartOrConfirmContinue = () => {
     setAlertBanner(null);
     lastBrowserActivityMsRef.current = Date.now();
+    lastTrackedCounterRef.current =
+      typeof agentStatus?.trackedActiveSeconds === 'number'
+        ? agentStatus.trackedActiveSeconds
+        : null;
+    lastIdleSeqRef.current =
+      typeof agentStatus?.idleCrossed60sSeq === 'number'
+        ? agentStatus.idleCrossed60sSeq
+        : null;
     if (
       typeof window !== 'undefined' &&
       'Notification' in window &&
@@ -461,6 +519,8 @@ export default function AdminWorkHoursTracker({
                 ? `Activo: ${agentStatus.activeApp}`
                 : agentStatus.isMinimized
                 ? 'Ventana minimizada (Pausado)'
+                : agentStatus.lastDetectedApp
+                ? `En pausa · Última app: ${agentStatus.lastDetectedApp}`
                 : agentStatus.activeExe
                 ? `Otra app: ${agentStatus.activeExe}`
                 : 'Sin app Adobe/Office/Gemini en foco'}
@@ -490,6 +550,17 @@ export default function AdminWorkHoursTracker({
           </label>
         </div>
       </div>
+
+      {!agentConnected && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50/90 px-3.5 py-2.5 text-xs text-amber-950">
+          <strong className="font-bold">Monitor local de Windows desconectado:</strong> sin{' '}
+          <code className="rounded bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold">
+            iniciar-tracker-adobe-office.bat
+          </code>{' '}
+          abierto en tu PC, el contador se pausará al cambiar a <strong>Chrome (Gemini)</strong>,{' '}
+          <strong>Adobe</strong> u <strong>Office</strong> porque el navegador no puede ver otras ventanas.
+        </div>
+      )}
 
       {/* ALERTA DE BLOQUEO (INACTIVIDAD 1 MIN O PARADA AUTOMÁTICA CADA 1 HORA) */}
       {alertBanner && (
@@ -588,7 +659,7 @@ export default function AdminWorkHoursTracker({
             {trackerState === 'running'
               ? `Próximo aviso en ${formatHMS(nextAutoStopRemaining)}`
               : trackerState === 'paused_minimized'
-              ? 'Pausado (ventana minimizada / fuera de Adobe-Office)'
+              ? 'Pausado (ventana minimizada / fuera de Adobe-Office-Gemini)'
               : trackerState === 'locked_idle_60s'
               ? 'Bloqueado por 1 min inactivo (requiere tu clic)'
               : trackerState === 'locked_hourly_alert'
@@ -639,7 +710,7 @@ export default function AdminWorkHoursTracker({
         {trackerState === 'paused_minimized' && (
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1.5 text-[11px] font-bold text-amber-900">
             <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-            Pausado (vuelve a Adobe/Office para reactivar)
+            Pausado (vuelve a Adobe / Office / Gemini para reactivar)
           </span>
         )}
       </div>
