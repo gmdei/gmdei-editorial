@@ -68,6 +68,8 @@ export default function AdminGoalClockGauge({
     let discountsTotal = 0; // Total rebajado por cupones / descuentos (impacto en la meta)
     let discountedProjectsCount = 0;
     let totalWorkedSecondsAll = 0;
+    let contractedHoursTotal = 0; // Horas contratadas de proyectos activos / finalizados
+    let quotedHoursTotal = 0; // Horas estimadas de cotizaciones pendientes
     let totalBudgetedHoursAll = 0;
 
     for (const p of projects) {
@@ -84,7 +86,8 @@ export default function AdminGoalClockGauge({
       );
 
       totalWorkedSecondsAll += p.workedSeconds || 0;
-      totalBudgetedHoursAll += p.budgetedHours || 0;
+      const projHours = p.budgetedHours || 0;
+      totalBudgetedHoursAll += projHours;
 
       if (convertedDiscount > 0) {
         // Solo contar en el reloj los descuentos de proyectos activos, o también de cotizaciones si están incluidas
@@ -98,6 +101,7 @@ export default function AdminGoalClockGauge({
 
       if (p.paymentValidated || p.projectStatus === 'active' || p.projectStatus === 'completed') {
         activeCount += 1;
+        contractedHoursTotal += projHours;
         const paidForProject =
           p.balancePaid || p.projectStatus === 'completed'
             ? convertedTotal
@@ -109,6 +113,7 @@ export default function AdminGoalClockGauge({
         // quoted, pending_human_review, pending_payment_validation
         pendingQuotesTotal += convertedTotal;
         pendingQuotesCount += 1;
+        quotedHoursTotal += projHours;
       }
     }
 
@@ -142,6 +147,27 @@ export default function AdminGoalClockGauge({
     const workedHoursTotal = Number((totalWorkedSecondsAll / 3600).toFixed(2));
     const workedValueAtInternalRate = Number((workedHoursTotal * hourlyRate).toFixed(2));
 
+    // Escala y fracciones para el arco interior y barra de Rango de Horas (Contratadas vs Trabajadas vs Meta)
+    const hoursScaleMax = Math.max(
+      1,
+      totalHoursForGoal,
+      contractedHoursTotal + (includeQuotesInNeedle ? quotedHoursTotal : 0),
+      workedHoursTotal
+    );
+    const contractedHoursFrac = Math.min(1, Math.max(0, contractedHoursTotal / hoursScaleMax));
+    const quotedHoursFrac = includeQuotesInNeedle
+      ? Math.min(1 - contractedHoursFrac, Math.max(0, quotedHoursTotal / hoursScaleMax))
+      : 0;
+    const workedHoursFrac = Math.min(1, Math.max(0, workedHoursTotal / hoursScaleMax));
+    const contractedRemainingToWork = Math.max(
+      0,
+      Number((contractedHoursTotal - workedHoursTotal).toFixed(1))
+    );
+    const workedOfContractedPct =
+      contractedHoursTotal > 0
+        ? Math.min(100, Math.round((workedHoursTotal / contractedHoursTotal) * 100))
+        : 0;
+
     return {
       paidTotal: Number(paidTotal.toFixed(2)),
       unpaidActiveTotal: Number(unpaidActiveTotal.toFixed(2)),
@@ -168,6 +194,14 @@ export default function AdminGoalClockGauge({
       hoursLostToDiscounts,
       totalHoursForGoal,
       workedHoursTotal,
+      contractedHoursTotal: Number(contractedHoursTotal.toFixed(1)),
+      quotedHoursTotal: Number(quotedHoursTotal.toFixed(1)),
+      contractedRemainingToWork,
+      workedOfContractedPct,
+      hoursScaleMax: Number(hoursScaleMax.toFixed(1)),
+      contractedHoursFrac,
+      quotedHoursFrac,
+      workedHoursFrac,
       workedValueAtInternalRate,
       totalBudgetedHoursAll,
     };
@@ -185,6 +219,13 @@ export default function AdminGoalClockGauge({
   const circumferenceHalf = Math.PI * radius; // ~326.73
   const segStart = (frac: number) => -(frac * circumferenceHalf);
   const segLen = (frac: number) => Math.max(0, frac * circumferenceHalf);
+
+  // Anillo interior de Horas (Contratadas vs Trabajadas sobre el rango de la meta)
+  const innerRadius = 74;
+  const innerCircHalf = Math.PI * innerRadius; // ~232.48
+  const innerStart = (frac: number) => -(frac * innerCircHalf);
+  const innerLen = (frac: number) => Math.max(0, frac * innerCircHalf);
+
   const needleAngleDeg = -90 + (metrics.clampedNeedlePct / 100) * 180;
 
   return (
@@ -292,6 +333,48 @@ export default function AdminGoalClockGauge({
                   strokeLinecap="butt"
                   strokeDasharray={`${segLen(metrics.discountFrac)} ${circumferenceHalf * 2}`}
                   strokeDashoffset={segStart(metrics.netFilledFrac)}
+                />
+              )}
+
+              {/* ANILLO INTERIOR DE HORAS (Contratadas en índigo vs Trabajadas en turquesa) */}
+              <path
+                d="M 56 132 A 74 74 0 0 1 204 132"
+                fill="none"
+                stroke="#EEF2F6"
+                strokeWidth="10"
+                strokeLinecap="butt"
+              />
+              {metrics.quotedHoursFrac > 0 && (
+                <path
+                  d="M 56 132 A 74 74 0 0 1 204 132"
+                  fill="none"
+                  stroke="#C7D2FE"
+                  strokeWidth="10"
+                  strokeLinecap="butt"
+                  strokeDasharray={`${innerLen(metrics.quotedHoursFrac)} ${innerCircHalf * 2}`}
+                  strokeDashoffset={innerStart(metrics.contractedHoursFrac)}
+                />
+              )}
+              {metrics.contractedHoursFrac > 0 && (
+                <path
+                  d="M 56 132 A 74 74 0 0 1 204 132"
+                  fill="none"
+                  stroke="#6366F1"
+                  strokeWidth="10"
+                  strokeLinecap="butt"
+                  strokeDasharray={`${innerLen(metrics.contractedHoursFrac)} ${innerCircHalf * 2}`}
+                  strokeDashoffset={innerStart(0)}
+                />
+              )}
+              {metrics.workedHoursFrac > 0 && (
+                <path
+                  d="M 56 132 A 74 74 0 0 1 204 132"
+                  fill="none"
+                  stroke="#0D9488"
+                  strokeWidth="10"
+                  strokeLinecap="butt"
+                  strokeDasharray={`${innerLen(metrics.workedHoursFrac)} ${innerCircHalf * 2}`}
+                  strokeDashoffset={innerStart(0)}
                 />
               )}
 
@@ -429,6 +512,57 @@ export default function AdminGoalClockGauge({
               </span>
               <span className="mt-0.5 block font-mono text-sm font-extrabold text-pink-800">
                 - {formatMoney(metrics.discountsTotal, draft.goalCurrency)}
+              </span>
+            </div>
+          </div>
+
+          {/* Rango visual de Horas Contratadas vs Horas Trabajadas (Anillo interior del reloj) */}
+          <div className="mt-3 w-full rounded-xl border border-indigo-200 bg-[#F8FAFF] p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="font-bold uppercase tracking-wider text-indigo-950">
+                Rango de Horas (Anillo interior)
+              </span>
+              <span className="font-mono font-extrabold text-[#0D9488]">
+                {metrics.workedHoursTotal}h trabajadas / {metrics.contractedHoursTotal}h contratadas
+              </span>
+            </div>
+
+            {/* Barra de rango: fondo = meta en horas, índigo = contratadas, teal = trabajadas */}
+            <div
+              className="relative h-3.5 w-full overflow-hidden rounded-full bg-slate-200"
+              title={`Trabajadas: ${metrics.workedHoursTotal}h · Contratadas: ${metrics.contractedHoursTotal}h · Meta: ${metrics.totalHoursForGoal}h`}
+            >
+              {metrics.quotedHoursFrac > 0 && (
+                <div
+                  className="absolute inset-y-0 bg-[#C7D2FE] transition-all duration-500"
+                  style={{
+                    left: `${metrics.contractedHoursFrac * 100}%`,
+                    width: `${metrics.quotedHoursFrac * 100}%`,
+                  }}
+                />
+              )}
+              <div
+                className="absolute inset-y-0 left-0 bg-[#6366F1] transition-all duration-500"
+                style={{ width: `${metrics.contractedHoursFrac * 100}%` }}
+              />
+              <div
+                className="absolute inset-y-0 left-0 bg-[#0D9488] transition-all duration-500"
+                style={{ width: `${metrics.workedHoursFrac * 100}%` }}
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold text-[#425B69]">
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-[#0D9488]" />
+                Trabajadas: <strong>{metrics.workedHoursTotal}h</strong> ({metrics.workedOfContractedPct}%)
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="h-2.5 w-2.5 rounded-full bg-[#6366F1]" />
+                Contratadas: <strong>{metrics.contractedHoursTotal}h</strong> (faltan{' '}
+                <strong>{metrics.contractedRemainingToWork}h</strong>)
+              </span>
+              <span className="font-mono text-[#526C7A]">
+                Rango meta: <strong>{metrics.totalHoursForGoal}h</strong>
               </span>
             </div>
           </div>
