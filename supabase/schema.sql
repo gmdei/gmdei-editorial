@@ -557,3 +557,148 @@ grant select, update on public.profiles to authenticated;
 grant select, insert, update, delete on public.admin_private_settings to authenticated;
 grant select, insert on public.correction_logs to authenticated;
 grant select, insert on public.stage_audit_logs to authenticated;
+
+-- =====================================================================================
+-- RPC PÚBLICO SEGURO: BUSCAR COTIZACIÓN POR CÓDIGO EXACTO Y APLICAR CÓDIGO DE DESCUENTO
+-- =====================================================================================
+-- Permite a un cliente que ya emitió su cotización aplicar un código alfanumérico de
+-- descuento sin exponer las cotizaciones de otros clientes ni permitir editar pagos/etapas.
+create or replace function public.lookup_quote_for_discount(p_code text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+declare
+  rec public.projects%rowtype;
+begin
+  select * into rec
+  from public.projects
+  where upper(trim(code)) = upper(trim(coalesce(p_code, '')))
+    and payment_validated = false
+    and project_status in ('quoted', 'pending_human_review', 'pending_payment_validation')
+  limit 1;
+
+  if not found then
+    return null;
+  end if;
+
+  return jsonb_build_object(
+    'id', rec.id,
+    'code', rec.code,
+    'client_name', rec.client_name,
+    'client_email', rec.client_email,
+    'client_phone', rec.client_phone,
+    'book_title', rec.book_title,
+    'book_size', rec.book_size,
+    'entry_condition', rec.entry_condition,
+    'entry_level_badge', rec.entry_level_badge,
+    'detected_pages', rec.detected_pages,
+    'detected_images', rec.detected_images,
+    'wants_image_editing', rec.wants_image_editing,
+    'images_to_add', rec.images_to_add,
+    'detected_tables', rec.detected_tables,
+    'table_specifications', rec.table_specifications,
+    'include_ebook_fluid_layout', rec.include_ebook_fluid_layout,
+    'correction_channel', rec.correction_channel,
+    'currency', rec.currency,
+    'exchange_rate', rec.exchange_rate,
+    'discount_type', rec.discount_type,
+    'discount_value', rec.discount_value,
+    'discount_reason', rec.discount_reason,
+    'discount_amount_applied', rec.discount_amount_applied,
+    'total_cost', rec.total_cost,
+    'deposit_50', rec.deposit_50,
+    'project_status', rec.project_status,
+    'payment_validated', rec.payment_validated,
+    'created_at', rec.created_at,
+    'updated_at', rec.updated_at
+  );
+end;
+$$;
+
+grant execute on function public.lookup_quote_for_discount(text) to anon, authenticated;
+
+create or replace function public.apply_discount_to_emitted_quote(
+  p_code text,
+  p_discount_code text,
+  p_discount_type text,
+  p_discount_value numeric,
+  p_discount_reason text,
+  p_discount_amount numeric,
+  p_new_total numeric,
+  p_new_deposit_50 numeric
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  rec public.projects%rowtype;
+  code_row public.discount_codes%rowtype;
+begin
+  if p_discount_type not in ('percent', 'amount') then
+    raise exception 'Tipo de descuento inválido.';
+  end if;
+  if p_new_total < 0 or p_new_deposit_50 < 0 or p_discount_amount <= 0 then
+    raise exception 'Montos de descuento inválidos.';
+  end if;
+
+  -- Si el código existe en discount_codes, verificar que esté activo
+  select * into code_row
+  from public.discount_codes
+  where upper(code) = upper(trim(coalesce(p_discount_code, '')))
+  limit 1;
+
+  if found and code_row.active = false then
+    raise exception 'Este código de descuento fue desactivado por Administración.';
+  end if;
+
+  select * into rec
+  from public.projects
+  where upper(trim(code)) = upper(trim(coalesce(p_code, '')))
+    and payment_validated = false
+    and project_status in ('quoted', 'pending_human_review', 'pending_payment_validation')
+  limit 1;
+
+  if not found then
+    raise exception 'No se encontró una cotización pendiente con ese código (o ya tiene el 50 %% validado).';
+  end if;
+
+  update public.projects
+  set
+    discount_type = p_discount_type,
+    discount_value = p_discount_value,
+    discount_reason = coalesce(p_discount_reason, ''),
+    discount_amount_applied = p_discount_amount,
+    total_cost = p_new_total,
+    deposit_50 = p_new_deposit_50,
+    updated_at = now()
+  where id = rec.id;
+
+  if found and code_row.id is not null then
+    update public.discount_codes
+    set used_count = coalesce(used_count, 0) + 1,
+        last_used_at = now()
+    where id = code_row.id;
+  end if;
+
+  insert into public.stage_audit_logs (
+    project_id, stage_number, actor_role, actor_name, event_type, notes
+  ) values (
+    rec.id,
+    3,
+    'client',
+    rec.client_name,
+    'file_sent',
+    format('Descuento aplicado con código %s (-%s %s). Nuevo total: %s %s (50 %%: %s).',
+      upper(trim(p_discount_code)), p_discount_amount, rec.currency, p_new_total, rec.currency, p_new_deposit_50)
+  );
+
+  return public.lookup_quote_for_discount(rec.code);
+end;
+$$;
+
+grant execute on function public.apply_discount_to_emitted_quote(text, text, text, numeric, text, numeric, numeric, numeric) to anon, authenticated;

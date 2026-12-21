@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   CorrectionChannel,
@@ -879,6 +880,17 @@ export default function DynamicQuoter() {
               Tasa configurada: 1 USD = {breakdown.exchangeRate.toFixed(2)} {selectedCurrency}
             </p>
           )}
+
+          {/* Acceso directo para clientes que ya emitieron su cotización y recibieron un código de descuento */}
+          <div className="mt-4">
+            <Link
+              href="/aplicar-descuento"
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-full border border-[#28765A]/40 bg-[#E8F2ED] px-4 py-2 text-xs font-bold text-[#1E634B] shadow-2xs transition hover:bg-[#28765A] hover:text-white"
+            >
+              <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+              ¿Ya emitiste una cotización y recibiste un código de descuento? Aplícalo aquí →
+            </Link>
+          </div>
         </div>
 
         <div className="mt-12 grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">

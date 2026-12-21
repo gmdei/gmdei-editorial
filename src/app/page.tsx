@@ -16,7 +16,7 @@ export default function HomePage() {
           aria-label="Principal"
           className="mx-auto grid h-[68px] max-w-[1440px] grid-cols-3 items-center px-[var(--gutter)]"
         >
-          <div className="flex items-center gap-5">
+          <div className="flex items-center gap-4 sm:gap-5">
             <a href="#viaje-editorial" className="link-wipe type-label text-[#07517A]">
               11 Etapas
             </a>
@@ -26,6 +26,12 @@ export default function HomePage() {
             >
               Cotizador & Firma
             </a>
+            <Link
+              href="/aplicar-descuento"
+              className="link-wipe type-label hidden sm:inline-block font-bold text-[#1E634B]"
+            >
+              Aplicar Descuento
+            </Link>
             <Link
               href="/audiolibros"
               className="link-wipe type-label font-bold text-[#E93416]"
@@ -82,6 +88,12 @@ export default function HomePage() {
           </div>
 
           <div className="flex flex-wrap gap-3">
+            <Link
+              href="/aplicar-descuento"
+              className="rounded-xl border border-[#28765A] bg-[#E8F2ED] px-4 py-2.5 text-xs font-bold text-[#1E634B] transition hover:bg-[#28765A] hover:text-white"
+            >
+              Aplicar Descuento a Cotización
+            </Link>
             <Link
               href="/audiolibros"
               className="rounded-xl border border-[#E93416] bg-[#FFF5F2] px-4 py-2.5 text-xs font-bold text-[#E93416] transition hover:bg-[#E93416] hover:text-white"

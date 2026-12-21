@@ -2147,6 +2147,130 @@ export async function fetchAllProjects(): Promise<EditorialProject[]> {
 }
 
 /**
+ * Busca una cotización emitida (pendiente de pago 50 %) por código exacto
+ * para permitir al cliente aplicar un código alfanumérico de descuento sobre esa misma cotización.
+ */
+export async function lookupEmittedQuoteForDiscount(
+  quoteCode: string
+): Promise<EditorialProject | null> {
+  const clean = quoteCode.trim().toUpperCase();
+  if (!clean) return null;
+
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase.rpc('lookup_quote_for_discount', {
+        p_code: clean,
+      });
+      if (!error && data && typeof data === 'object') {
+        return mapSupabaseRowToProject(data as Record<string, unknown>);
+      }
+    } catch {
+      // Fallback a búsqueda local
+    }
+  }
+
+  const localList = getLocalProjects();
+  const match = localList.find(
+    (p) =>
+      p.code.trim().toUpperCase() === clean &&
+      !p.paymentValidated &&
+      (p.projectStatus === 'quoted' ||
+        p.projectStatus === 'pending_human_review' ||
+        p.projectStatus === 'pending_payment_validation')
+  );
+  return match || null;
+}
+
+/**
+ * Aplica un descuento ya validado a una cotización emitida existente (sincronizando en Supabase y localStorage).
+ */
+export async function persistDiscountOnEmittedQuote(params: {
+  quote: EditorialProject;
+  discountCode: string;
+  discountType: 'percent' | 'amount';
+  discountValue: number;
+  discountReason: string;
+}): Promise<{ ok: boolean; updatedQuote?: EditorialProject; error?: string }> {
+  const { quote, discountCode, discountType, discountValue, discountReason } = params;
+  const grossSubtotal = Number(
+    (quote.totalCost + (quote.discountAmountApplied || 0)).toFixed(2)
+  );
+
+  let discountAmount = 0;
+  if (discountType === 'percent') {
+    const pct = Math.min(100, Math.max(0, discountValue));
+    discountAmount = Number((grossSubtotal * (pct / 100)).toFixed(2));
+  } else {
+    discountAmount = Number(Math.min(grossSubtotal, Math.max(0, discountValue)).toFixed(2));
+  }
+
+  if (discountAmount <= 0) {
+    return { ok: false, error: 'El monto de descuento calculado debe ser mayor que 0.' };
+  }
+
+  const newTotal = Math.max(0, Number((grossSubtotal - discountAmount).toFixed(2)));
+  const newDeposit50 = Number((newTotal * 0.5).toFixed(2));
+
+  let cloudUpdated: EditorialProject | null = null;
+  if (isSupabaseConfigured && supabase) {
+    try {
+      const { data, error } = await supabase.rpc('apply_discount_to_emitted_quote', {
+        p_code: quote.code,
+        p_discount_code: discountCode.trim().toUpperCase(),
+        p_discount_type: discountType,
+        p_discount_value: discountValue,
+        p_discount_reason: discountReason,
+        p_discount_amount: discountAmount,
+        p_new_total: newTotal,
+        p_new_deposit_50: newDeposit50,
+      });
+      if (error) {
+        return {
+          ok: false,
+          error: error.message || 'No se pudo aplicar el descuento a esta cotización en la nube.',
+        };
+      }
+      if (data && typeof data === 'object') {
+        cloudUpdated = mapSupabaseRowToProject(data as Record<string, unknown>);
+      }
+    } catch {
+      // Fallback local si el RPC aún no fue ejecutado
+    }
+  }
+
+  const updatedQuote: EditorialProject = cloudUpdated || {
+    ...quote,
+    discountType,
+    discountValue,
+    discountReason,
+    discountAmountApplied: discountAmount,
+    totalCost: newTotal,
+    deposit50: newDeposit50,
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (typeof window !== 'undefined') {
+    const list = getLocalProjects();
+    const idx = list.findIndex((p) => p.code.toUpperCase() === updatedQuote.code.toUpperCase());
+    if (idx >= 0) {
+      list[idx] = {
+        ...list[idx],
+        discountType: updatedQuote.discountType,
+        discountValue: updatedQuote.discountValue,
+        discountReason: updatedQuote.discountReason,
+        discountAmountApplied: updatedQuote.discountAmountApplied,
+        totalCost: updatedQuote.totalCost,
+        deposit50: updatedQuote.deposit50,
+        updatedAt: updatedQuote.updatedAt,
+      };
+      saveLocalProjects(list);
+    }
+  }
+
+  return { ok: true, updatedQuote };
+}
+
+/**
  * Busca un proyecto por código consultando Supabase (en la nube) primero y luego localStorage.
  * Permite al administrador abrir el link desde cualquier celular y ver el comprobante real.
  */
