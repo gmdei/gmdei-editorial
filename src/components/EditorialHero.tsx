@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
   Table2,
+  Tag,
 } from 'lucide-react';
 
 export default function EditorialHero() {
@@ -120,6 +121,14 @@ export default function EditorialHero() {
             >
               <Lock className="h-4 w-4" aria-hidden="true" />
               Entrar a mi portal
+            </Link>
+
+            <Link
+              href="/aplicar-descuento"
+              className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border-2 border-[#28765A] bg-[#E8F2ED] px-5 py-3.5 text-sm font-bold text-[#1E634B] transition hover:bg-[#28765A] hover:text-white"
+            >
+              <Tag className="h-4 w-4" aria-hidden="true" />
+              Aplicar descuento a cotización emitida
             </Link>
           </div>
 
