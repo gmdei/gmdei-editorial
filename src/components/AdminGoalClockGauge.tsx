@@ -79,8 +79,20 @@ export default function AdminGoalClockGauge({
         p.currency || 'USD',
         p.exchangeRate
       );
+      let rawDiscountInProjectCurrency = p.discountAmountApplied || 0;
+      if (rawDiscountInProjectCurrency <= 0 && p.discountValue && p.discountValue > 0) {
+        if (p.discountType === 'amount') {
+          rawDiscountInProjectCurrency = p.discountValue;
+        } else if (p.discountType === 'percent' && p.discountValue > 0 && p.discountValue < 100) {
+          const reconstructedGross = (p.totalCost || 0) / (1 - p.discountValue / 100);
+          rawDiscountInProjectCurrency = Math.max(
+            0,
+            Number((reconstructedGross - (p.totalCost || 0)).toFixed(2))
+          );
+        }
+      }
       const convertedDiscount = toGoalCurrency(
-        p.discountAmountApplied || 0,
+        rawDiscountInProjectCurrency,
         p.currency || 'USD',
         p.exchangeRate
       );
@@ -122,14 +134,21 @@ export default function AdminGoalClockGauge({
     const activeGaugeAmount = includeQuotesInNeedle ? combinedTotal : confirmedTotal;
     const goalTarget = Math.max(1, draft.goalAmount || 1);
 
-    // Fracciones acumuladas (0..1) para los 4 segmentos de color del reloj
-    const paidFrac = Math.min(1, Math.max(0, paidTotal / goalTarget));
-    const unpaidFrac = Math.min(1 - paidFrac, Math.max(0, unpaidActiveTotal / goalTarget));
+    // Fracciones acumuladas (0..1) para los 4 segmentos de color del reloj.
+    // Si la suma de ingresos + descuentos supera la meta, escalamos visualmente para que
+    // el segmento magenta de cupones/descuentos SIEMPRE sea visible en el reloj.
+    const visualScaleTotal = Math.max(goalTarget, activeGaugeAmount + discountsTotal);
+    const paidFrac = Math.min(1, Math.max(0, paidTotal / visualScaleTotal));
+    const unpaidFrac = Math.min(1 - paidFrac, Math.max(0, unpaidActiveTotal / visualScaleTotal));
     const quotesFrac = includeQuotesInNeedle
-      ? Math.min(1 - paidFrac - unpaidFrac, Math.max(0, pendingQuotesTotal / goalTarget))
+      ? Math.min(1 - paidFrac - unpaidFrac, Math.max(0, pendingQuotesTotal / visualScaleTotal))
       : 0;
     const netFilledFrac = Math.min(1, paidFrac + unpaidFrac + quotesFrac);
-    const discountFrac = Math.min(1 - netFilledFrac, Math.max(0, discountsTotal / goalTarget));
+    const rawDiscountFrac = discountsTotal > 0 ? discountsTotal / visualScaleTotal : 0;
+    const discountFrac =
+      discountsTotal > 0
+        ? Math.min(1 - netFilledFrac, Math.max(0.03, rawDiscountFrac))
+        : 0;
 
     const activeRawPct = (activeGaugeAmount / goalTarget) * 100;
     const grossWithoutDiscountsPct = ((activeGaugeAmount + discountsTotal) / goalTarget) * 100;
@@ -561,6 +580,12 @@ export default function AdminGoalClockGauge({
                 Contratadas: <strong>{metrics.contractedHoursTotal}h</strong> (faltan{' '}
                 <strong>{metrics.contractedRemainingToWork}h</strong>)
               </span>
+              {metrics.quotedHoursTotal > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[#C7D2FE]" />
+                  Cotizadas: <strong>{metrics.quotedHoursTotal}h</strong>
+                </span>
+              )}
               <span className="font-mono text-[#526C7A]">
                 Rango meta: <strong>{metrics.totalHoursForGoal}h</strong>
               </span>
