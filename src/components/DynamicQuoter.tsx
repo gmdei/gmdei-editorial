@@ -21,6 +21,7 @@ import {
   buildAdminPaymentReviewUrl,
   buildWhatsAppSendUrl,
   createProjectPendingHumanReview,
+  fetchAllProjects,
   fetchPricingSettings,
   getCalendarScheduleContext,
   normalizeWhatsAppPhone,
@@ -165,6 +166,7 @@ export default function DynamicQuoter() {
 
     fetchPricingSettings().then(async (s) => {
       setPricing(s);
+      await fetchAllProjects();
       setCalendarSchedule(
         getCalendarScheduleContext(s.daily_available_hours || 8, s.saturday_available_hours || 0)
       );

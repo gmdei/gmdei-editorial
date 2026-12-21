@@ -35,10 +35,12 @@ import {
   getCalendarScheduleContext,
   getLocalProjects,
   isStageUnlocked,
+  isSupabaseConfigured,
   normalizeWhatsAppPhone,
   recalculateAndPersistQueueSchedule,
   saveAdminPrivateGoalSettings,
   saveEmittedQuoteProject,
+  saveLocalProjects,
   saveOrUpdateProject,
   savePricingSettings,
   setActiveSession,
@@ -346,6 +348,52 @@ export default function AdminDashboardPage() {
     setWaNewPwdForChange('');
     setWaShowChangePwd(false);
     setFeedbackMsg('✓ Contraseña de seguridad para cambiar WhatsApp actualizada correctamente.');
+  };
+
+  // Exportar / Importar respaldo completo JSON (para transferir datos entre PC e iPhone si aún no se conecta Supabase)
+  const handleExportLocalBackup = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      pricing,
+      goalSettings,
+      projects,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gmdei_respaldo_${new Date().toISOString().slice(0, 10)}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    setFeedbackMsg('✓ Respaldo JSON descargado. Puedes importarlo en tu otro dispositivo.');
+  };
+
+  const handleImportLocalBackup = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      if (parsed.pricing) {
+        await savePricingSettings(parsed.pricing);
+        setPricing(parsed.pricing);
+      }
+      if (parsed.goalSettings) {
+        await saveAdminPrivateGoalSettings(parsed.goalSettings);
+        setGoalSettings(parsed.goalSettings);
+      }
+      if (Array.isArray(parsed.projects)) {
+        saveLocalProjects(parsed.projects);
+        setProjects(parsed.projects);
+        setSelectedProjectId(parsed.projects[0]?.id || '');
+      }
+      setFeedbackMsg('✓ Datos importados y sincronizados correctamente en este dispositivo.');
+    } catch {
+      setErrorMsg('El archivo de respaldo JSON no tiene un formato válido.');
+    }
+    e.target.value = '';
   };
 
   const handleSaveGlobalPricing = async (e: React.FormEvent) => {
@@ -1573,6 +1621,48 @@ export default function AdminDashboardPage() {
       </header>
 
       <main className="mx-auto w-full max-w-7xl flex-1 space-y-6 px-3.5 py-5 pb-28 sm:space-y-8 sm:px-6 sm:py-8 lg:px-10 lg:pb-12">
+        {/* Indicador de sincronización en la nube (Supabase vs Modo Local) + Respaldo entre dispositivos */}
+        <div
+          className={`flex flex-col gap-2.5 rounded-2xl border px-4 py-3 text-xs sm:flex-row sm:items-center sm:justify-between ${
+            isSupabaseConfigured
+              ? 'border-[#28765A]/40 bg-[#E8F2ED] text-[#1E634B]'
+              : 'border-amber-300 bg-amber-50 text-amber-950'
+          }`}
+        >
+          <div>
+            <strong className="block text-xs sm:text-sm">
+              {isSupabaseConfigured
+                ? '☁️ Sincronización en la nube activa (Supabase) · PC, iPhone y Web en tiempo real'
+                : '📱 Modo Local en este dispositivo (sin Supabase conectado todavía)'}
+            </strong>
+            {!isSupabaseConfigured && (
+              <span className="block text-[11px]">
+                Los proyectos y cotizaciones guardados aquí viven solo en este navegador. Conecta
+                Supabase (gratis) para sincronizar PC, iPhone y clientes automáticamente, o usa
+                Exportar/Importar respaldo.
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleExportLocalBackup}
+              className="min-h-[38px] rounded-xl border border-[#07517A]/30 bg-white px-3 py-1.5 text-[11px] font-bold text-[#07517A] hover:bg-[#F0F6FA]"
+            >
+              Exportar respaldo
+            </button>
+            <label className="inline-flex min-h-[38px] cursor-pointer items-center rounded-xl bg-[#07517A] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-[#07517A]/90">
+              Importar respaldo
+              <input
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportLocalBackup}
+                className="sr-only"
+              />
+            </label>
+          </div>
+        </div>
+
         {/* Alertas rápidas del tablero */}
         {(pendingHumanReviewCount > 0 || pendingPaymentCount > 0) && (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">

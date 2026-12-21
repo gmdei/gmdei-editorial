@@ -796,39 +796,30 @@ export async function saveAdminPrivateGoalSettings(
 }
 
 export function getLocalProjects(): EditorialProject[] {
-  if (typeof window === 'undefined') return getDemoSeedProjects();
-  const demoDismissed = localStorage.getItem(STORAGE_KEYS.DEMO_DISMISSED) === 'true';
+  if (typeof window === 'undefined') return [];
   const raw = localStorage.getItem(STORAGE_KEYS.PROJECTS);
   if (!raw) {
-    if (demoDismissed) {
-      localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify([]));
-      return [];
-    }
     const legacyRaw = localStorage.getItem(STORAGE_KEYS.LEGACY_PROJECTS);
-    const seed = getDemoSeedProjects();
-    let merged = seed;
+    let migrated: EditorialProject[] = [];
     if (legacyRaw) {
       try {
-        const legacyParsed = (JSON.parse(legacyRaw) as EditorialProject[]).map(normalizeProject);
-        const nonDuplicateLegacy = legacyParsed.filter(
-          (lp) => !seed.some((s) => s.code === lp.code)
-        );
-        merged = [...nonDuplicateLegacy, ...seed];
+        migrated = (JSON.parse(legacyRaw) as EditorialProject[])
+          .filter((lp) => !String(lp.id || '').startsWith('proj-demo-'))
+          .map(normalizeProject);
       } catch {
-        merged = seed;
+        migrated = [];
       }
     }
-    localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(merged));
-    return merged;
+    localStorage.setItem(STORAGE_KEYS.PROJECTS, JSON.stringify(migrated));
+    return migrated;
   }
   try {
-    const parsed = (JSON.parse(raw) as EditorialProject[]).map(normalizeProject);
-    if (parsed.length === 0) {
-      return demoDismissed ? [] : getDemoSeedProjects();
-    }
+    const parsed = (JSON.parse(raw) as EditorialProject[])
+      .filter((p) => !String(p.id || '').startsWith('proj-demo-'))
+      .map(normalizeProject);
     return parsed;
   } catch {
-    return demoDismissed ? [] : getDemoSeedProjects();
+    return [];
   }
 }
 
@@ -1876,6 +1867,112 @@ export function buildAdminPaymentReviewUrl(params: {
   return `${cleanBase}?codigo=${encodeURIComponent(params.projectCode)}${hashPart}`;
 }
 
+function mapSupabaseRowToProject(data: Record<string, unknown>): EditorialProject {
+  return normalizeProject({
+    id: String(data.id || ''),
+    code: String(data.code || ''),
+    clientId: String(data.client_id || ''),
+    clientName: String(data.client_name || ''),
+    clientEmail: String(data.client_email || ''),
+    clientPhone: String(data.client_phone || ''),
+    bookTitle: String(data.book_title || ''),
+    bookSize: String(data.book_size || '15 x 21 cm (Estándar Editorial)'),
+    entryCondition: (data.entry_condition as EntryConditionId) || 'word_ready',
+    entryLevelBadge: String(data.entry_level_badge || '+4'),
+    detectedPages: Number(data.detected_pages || 120),
+    detectedImages: Number(data.detected_images || 0),
+    wantsImageEditing: Boolean(data.wants_image_editing),
+    imagesToAdd: Number(data.images_to_add || 0),
+    detectedTables: Number(data.detected_tables || 0),
+    tableSpecifications: String(data.table_specifications || ''),
+    includeEbookFluidLayout: Boolean(data.include_ebook_fluid_layout),
+    detectedSpecs: data.detected_specs as ProjectSpecsSnapshot,
+    clientSpecs: data.client_specs as ProjectSpecsSnapshot,
+    specsMatch: data.specs_match !== false,
+    projectStatus: (data.project_status as ProjectOverallStatus) || 'quoted',
+    correctionChannel: (data.correction_channel as CorrectionChannel) || 'whatsapp',
+    currency: (data.currency as CurrencyCode) || 'DOP',
+    exchangeRate: Number(data.exchange_rate) || 1,
+    discountType: (data.discount_type as DiscountType) || 'none',
+    discountValue: Number(data.discount_value) || 0,
+    discountReason: String(data.discount_reason || ''),
+    discountAmountApplied: Number(data.discount_amount_applied) || 0,
+    totalCost: Number(data.total_cost) || 0,
+    deposit50: Number(data.deposit_50) || 0,
+    depositPaid: Boolean(data.deposit_paid),
+    balancePaid: Boolean(data.balance_paid),
+    paymentAmountReported: Number(data.payment_amount_reported) || 0,
+    paymentProofUrl: String(data.payment_proof_url || ''),
+    paymentProofName: String(data.payment_proof_name || ''),
+    paymentSubmittedAt: data.payment_submitted_at ? String(data.payment_submitted_at) : undefined,
+    paymentValidated: Boolean(data.payment_validated),
+    paymentValidatedAt: data.payment_validated_at ? String(data.payment_validated_at) : undefined,
+    paymentRejectedAt: data.payment_rejected_at ? String(data.payment_rejected_at) : undefined,
+    paymentRejectionReason: String(data.payment_rejection_reason || ''),
+    signatureDataUrl: String(data.signature_data_url || ''),
+    signedAt: String(data.signed_at || ''),
+    currentStage: Number(data.current_stage) || 3,
+    digitacionJpgChancesLeft: Number(data.digitacion_jpg_chances_left ?? 6),
+    digitacionJpgChancesMax: 6,
+    generalDiagramChancesLeft: Number(data.general_diagram_chances_left ?? 3),
+    generalDiagramChancesMax: 3,
+    printedSamplesLeft: Number(data.printed_samples_left ?? 3),
+    printedSamplesMax: 3,
+    printedSamplesDelivered: Number(data.printed_samples_delivered ?? 0),
+    stage4FileUrl: String(data.stage4_file_url || ''),
+    stage4FileName: String(data.stage4_file_name || ''),
+    stage4Corrections: Array.isArray(data.stage4_corrections) ? data.stage4_corrections : [],
+    stage5ApprovedAt: data.stage5_approved_at ? String(data.stage5_approved_at) : undefined,
+    coverApproved: Boolean(data.cover_approved),
+    coverPreviewUrl: String(data.cover_preview_url || '/assets/portada-1.jpg'),
+    flipbookUrl: String(data.flipbook_url || ''),
+    proofPdfUrl: String(data.proof_pdf_url || ''),
+    finalFilesUrl: String(data.final_files_url || '/ATENEO_OCOENO_FINAL.pdf'),
+    isbnCode: String(data.isbn_code || ''),
+    stage10UppercaseApproval: String(data.stage10_uppercase_approval || ''),
+    stage10ApprovedAt: data.stage10_approved_at ? String(data.stage10_approved_at) : undefined,
+    finalLogbookGeneratedAt: data.final_logbook_generated_at
+      ? String(data.final_logbook_generated_at)
+      : undefined,
+    budgetedHours: Number(data.budgeted_hours) || 16,
+    workedSeconds: Number(data.worked_seconds) || 0,
+    workSessions: Array.isArray(data.work_sessions) ? data.work_sessions : [],
+    estimatedStartDate: String(data.estimated_start_date || ''),
+    estimatedDeliveryDate: String(data.estimated_delivery_date || ''),
+    stages: Array.isArray(data.stages_state) ? (data.stages_state as ProjectStageState[]) : [],
+    addendums: Array.isArray(data.extra_addendums) ? data.extra_addendums : [],
+    logs: [],
+    auditLogs: [],
+    createdAt: String(data.created_at || new Date().toISOString()),
+    updatedAt: String(data.updated_at || new Date().toISOString()),
+  });
+}
+
+/**
+ * Sincroniza TODOS los proyectos y cotizaciones desde Supabase (en la nube)
+ * hacia localStorage para mantener iPhone, Android, PC y clientes 100% actualizados.
+ */
+export async function fetchAllProjects(): Promise<EditorialProject[]> {
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('projects')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        const mapped = data
+          .map((row) => mapSupabaseRowToProject(row as Record<string, unknown>))
+          .filter((p) => !p.id.startsWith('proj-demo-'));
+        saveLocalProjects(mapped);
+        return mapped;
+      }
+    } catch {
+      // Fallback a localStorage
+    }
+  }
+  return getLocalProjects();
+}
+
 /**
  * Busca un proyecto por código consultando Supabase (en la nube) primero y luego localStorage.
  * Permite al administrador abrir el link desde cualquier celular y ver el comprobante real.
@@ -1892,83 +1989,7 @@ export async function fetchProjectByCode(code: string): Promise<EditorialProject
         .ilike('code', cleanCode)
         .single();
       if (!error && data) {
-        const mapped = normalizeProject({
-          id: data.id,
-          code: data.code,
-          clientId: data.client_id || '',
-          clientName: data.client_name,
-          clientEmail: data.client_email,
-          clientPhone: data.client_phone,
-          bookTitle: data.book_title,
-          bookSize: data.book_size,
-          entryCondition: data.entry_condition,
-          entryLevelBadge: data.entry_level_badge,
-          detectedPages: data.detected_pages,
-          detectedImages: data.detected_images,
-          wantsImageEditing: data.wants_image_editing,
-          imagesToAdd: data.images_to_add,
-          detectedTables: data.detected_tables,
-          tableSpecifications: data.table_specifications || '',
-          includeEbookFluidLayout: Boolean(data.include_ebook_fluid_layout),
-          detectedSpecs: data.detected_specs,
-          clientSpecs: data.client_specs,
-          specsMatch: data.specs_match,
-          projectStatus: data.project_status,
-          correctionChannel: data.correction_channel,
-          currency: (data.currency as CurrencyCode) || 'USD',
-          exchangeRate: Number(data.exchange_rate) || 1,
-          discountType: data.discount_type || 'none',
-          discountValue: Number(data.discount_value) || 0,
-          discountReason: data.discount_reason || '',
-          discountAmountApplied: Number(data.discount_amount_applied) || 0,
-          totalCost: Number(data.total_cost) || 0,
-          deposit50: Number(data.deposit_50) || 0,
-          depositPaid: Boolean(data.deposit_paid),
-          balancePaid: Boolean(data.balance_paid),
-          paymentAmountReported: Number(data.payment_amount_reported) || 0,
-          paymentProofUrl: data.payment_proof_url || '',
-          paymentProofName: data.payment_proof_name || '',
-          paymentSubmittedAt: data.payment_submitted_at || undefined,
-          paymentValidated: Boolean(data.payment_validated),
-          paymentValidatedAt: data.payment_validated_at || undefined,
-          paymentRejectedAt: data.payment_rejected_at || undefined,
-          paymentRejectionReason: data.payment_rejection_reason || '',
-          signatureDataUrl: data.signature_data_url || '',
-          signedAt: data.signed_at || '',
-          currentStage: data.current_stage || 3,
-          digitacionJpgChancesLeft: data.digitacion_jpg_chances_left ?? 6,
-          digitacionJpgChancesMax: 6,
-          generalDiagramChancesLeft: data.general_diagram_chances_left ?? 3,
-          generalDiagramChancesMax: 3,
-          printedSamplesLeft: data.printed_samples_left ?? 3,
-          printedSamplesMax: 3,
-          printedSamplesDelivered: data.printed_samples_delivered ?? 0,
-          stage4FileUrl: data.stage4_file_url || '',
-          stage4FileName: data.stage4_file_name || '',
-          stage4Corrections: data.stage4_corrections || [],
-          stage5ApprovedAt: data.stage5_approved_at || undefined,
-          coverApproved: Boolean(data.cover_approved),
-          coverPreviewUrl: data.cover_preview_url || '/assets/portada-1.jpg',
-          flipbookUrl: data.flipbook_url || '',
-          proofPdfUrl: data.proof_pdf_url || '',
-          finalFilesUrl: data.final_files_url || '/ATENEO_OCOENO_FINAL.pdf',
-          isbnCode: data.isbn_code || '',
-          stage10UppercaseApproval: data.stage10_uppercase_approval || '',
-          stage10ApprovedAt: data.stage10_approved_at || undefined,
-          finalLogbookGeneratedAt: data.final_logbook_generated_at || undefined,
-          budgetedHours: Number(data.budgeted_hours) || 16,
-          workedSeconds: Number(data.worked_seconds) || 0,
-          workSessions: data.work_sessions || [],
-          estimatedStartDate: data.estimated_start_date || '',
-          estimatedDeliveryDate: data.estimated_delivery_date || '',
-          stages: data.stages_state || [],
-          addendums: data.extra_addendums || [],
-          logs: [],
-          auditLogs: [],
-          createdAt: data.created_at,
-          updatedAt: data.updated_at,
-        });
-        return mapped;
+        return mapSupabaseRowToProject(data as Record<string, unknown>);
       }
     } catch {
       // Fallback a localStorage
@@ -2023,7 +2044,7 @@ export async function recalculateAndPersistQueueSchedule(
   dailyCapacityHours = 8,
   saturdayHours = 0
 ): Promise<EditorialProject[]> {
-  const projects = getLocalProjects();
+  const projects = await fetchAllProjects();
   const schedule = scheduleProjectQueueDR({
     projects: projects.map((p) => ({
       id: p.id,

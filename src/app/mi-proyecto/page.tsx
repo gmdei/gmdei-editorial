@@ -23,6 +23,7 @@ import {
   buildAdminPaymentReviewUrl,
   buildWhatsAppSendUrl,
   createAuditLogEntry,
+  fetchAllProjects,
   fetchPricingSettings,
   getActiveSession,
   getBlockingPreviousStage,
@@ -144,7 +145,8 @@ export default function MiProyectoPage() {
     { id: 'c-1', position: 'Antes', pageNumber: '', note: '' },
   ]);
 
-  const loadClientContext = () => {
+  const loadClientContext = async () => {
+    await fetchAllProjects();
     const active = getActiveSession();
     setSession(active);
     if (active) {
@@ -156,7 +158,8 @@ export default function MiProyectoPage() {
         setPortalDepositAmount(clientProj.deposit50.toFixed(2));
       }
     }
-    fetchPricingSettings().then(setPricing);
+    const latestPricing = await fetchPricingSettings();
+    setPricing(latestPricing);
   };
 
   useEffect(() => {
@@ -167,6 +170,7 @@ export default function MiProyectoPage() {
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError('');
+    await fetchAllProjects();
     const res = await authenticateUser(loginEmail, loginPassword);
     if (res.error || !res.session) {
       setLoginError(res.error || 'Error de autenticación.');
